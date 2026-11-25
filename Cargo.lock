@@ -3660,7 +3660,7 @@ dependencies = [
 [[package]]
 name = "roukaku-byte-source"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -3672,7 +3672,7 @@ dependencies = [
 [[package]]
 name = "roukaku-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "blake3",
  "hex",
@@ -3689,7 +3689,7 @@ dependencies = [
 [[package]]
 name = "roukaku-media-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "rayon",
  "roukaku-byte-source",
@@ -3703,7 +3703,7 @@ dependencies = [
 [[package]]
 name = "roukaku-observability"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "file-rotate",
  "libc",
@@ -3723,7 +3723,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "objc2 0.6.5",
  "objc2-avf-audio",
@@ -3745,7 +3745,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform-common"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "base16ct",
  "directories",
@@ -3771,7 +3771,7 @@ dependencies = [
 [[package]]
 name = "roukaku-property-derive"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3781,7 +3781,7 @@ dependencies = [
 [[package]]
 name = "roukaku-ui-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c8f94895ab8281c33a4c1b0a4d25afd5eeaca224#c8f94895ab8281c33a4c1b0a4d25afd5eeaca224"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=794891a13f4daae32046871cba5fa4ca3e3b87db#794891a13f4daae32046871cba5fa4ca3e3b87db"
 dependencies = [
  "postcard",
  "roukaku-core",
