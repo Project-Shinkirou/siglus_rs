@@ -20,7 +20,8 @@ use crate::host::{
 };
 use crate::render::Renderer;
 
-static ANDROID_CTX_ONCE: Once = Once::new();
+static ANDROID_CONTEXT: OnceLock<(usize, usize)> = OnceLock::new();
+static STANDALONE_INIT: Once = Once::new();
 
 static ANDROID_PANIC_HOOK: Once = Once::new();
 
@@ -55,6 +56,26 @@ fn sg_input_trace() -> bool {
     *ON.get_or_init(|| env_is_set!("SG_INPUT_DEBUG"))
 }
 
+/// Bind this library's native audio context once. The same pair can be reused.
+///
+/// # Safety
+/// The JavaVM and JNI global reference must outlive all use of this library's
+/// Android services. ShinkiEMU supplies a process-lifetime Application reference.
+pub unsafe fn initialize_ndk_context(java_vm: *mut c_void, context: *mut c_void) -> bool {
+    if java_vm.is_null() || context.is_null() {
+        return false;
+    }
+    let binding = (java_vm.addr(), context.addr());
+    *ANDROID_CONTEXT.get_or_init(|| {
+        unsafe { ndk_context::initialize_android_context(java_vm, context) };
+        binding
+    }) == binding
+}
+
+pub fn ndk_context_initialized() -> bool {
+    ANDROID_CONTEXT.get().is_some()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn siglus_android_init_context(
     java_vm_ptr: *mut c_void,
@@ -64,9 +85,10 @@ pub unsafe extern "C" fn siglus_android_init_context(
         log::error!("siglus_android_init_context: null java_vm_ptr/context_ptr");
         return;
     }
-    ANDROID_CTX_ONCE.call_once(|| {
-        unsafe {
-            ndk_context::initialize_android_context(java_vm_ptr, context_ptr);
+    STANDALONE_INIT.call_once(|| {
+        if !unsafe { initialize_ndk_context(java_vm_ptr, context_ptr) } {
+            log::error!("siglus_android_init_context: Android context already bound");
+            return;
         }
         // Default to Warn: at Debug the frame loop emits ~950 lines/s on device
         // (91% of them Debug), and formatting + one logcat write per line dominated

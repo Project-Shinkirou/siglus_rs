@@ -4,6 +4,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(all(feature = "dynamic", target_os = "android"))]
+mod android_context;
 mod configuration;
 mod frames;
 mod input;
@@ -115,14 +117,23 @@ static API: abi::CoreApi = abi::CoreApi {
     extension: Some(extension),
 };
 unsafe extern "C" fn extension(
-    _: abi::Bytes,
-    _: u32,
+    id: abi::Bytes,
+    version: u32,
     out: *mut *const std::ffi::c_void,
 ) -> abi::Status {
     if out.is_null() {
         return abi::INVALID_ARGUMENT;
     }
     unsafe { *out = std::ptr::null() };
+    #[cfg(all(feature = "dynamic", target_os = "android"))]
+    if version == abi::ANDROID_CONTEXT_VERSION
+        && unsafe { id.as_slice(abi::ANDROID_CONTEXT_EXTENSION.len()) }
+            == Ok(abi::ANDROID_CONTEXT_EXTENSION)
+    {
+        unsafe { *out = (&raw const android_context::API).cast() };
+        return abi::OK;
+    }
+    let _ = (id, version);
     abi::UNSUPPORTED
 }
 /// Static registration and dynamic export use this exact table.

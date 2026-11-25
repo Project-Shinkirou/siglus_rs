@@ -2,7 +2,7 @@
 name = "shinki-emu-siglus_rs"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.99"
 license = "MPL-2.0"
 build = "build.rs"
 
@@ -18,7 +18,7 @@ default = []
 dynamic = ["shinki-emu-abi/diagnostic-bridge"]
 
 [dependencies]
-shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU", rev = "9cd899babbb54cbc84c3e9fbddfe192c2f9200c8" }
+shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU", rev = "cf825f64d73d8856f763d75708d4bf0d995e3de4" }
 siglus_scene_vm = { path = "../../crates/siglus_scene_vm", default-features = false, features = ["native-audio", "pausable-clock"] }
 pollster = "0.3"
 

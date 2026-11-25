@@ -138,6 +138,8 @@ pub(super) unsafe extern "C" fn open(
         let service = platform::Service::new(request.host.window)?;
         let host_cancel = platform::Cancellation::new(request.host.cancellation)?;
         host_cancel.check(request.session_epoch)?;
+        #[cfg(all(feature = "dynamic", target_os = "android"))]
+        super::android_context::require_initialized()?;
         if ACTIVE
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()

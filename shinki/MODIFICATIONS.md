@@ -3,10 +3,10 @@
 ## Sources
 
 - Upstream `xmoezzz/siglus_rs` `5f358ef1360b0439e92aed2b749e8f25d8721954` (1.0.0).
-- Stable release `1.0.0` still resolves to that upstream commit and is already an ancestor of `shinki`; no duplicate merge is needed. The adapter explicitly requires Rust 1.98 with edition 2024.
+- Stable release `1.0.0` still resolves to that upstream commit and is already an ancestor of `shinki`; no duplicate merge is needed. The adapter requires Rust 1.99 with edition 2024.
 - Native baseline `13b55b47484faf8dfe03deb6ffd56ca0ec4ba3f2` originated on the `2018wzh/siglus_rs` fork: the native lifecycle and empty proc-stack fixes below, with the commercial hardware acceptance driver removed. The current fork is `Project-Shinkirou/siglus_rs`, branch `shinki`.
 - Kira 0.9.6 stays the complete nested submodule `vendor/kira`: upstream `dfb08d08d065930e9b257203bf11c6d34742f542`, fix `a299b42690094a71885f6ed97dc504c4038da9a7` originally from `2018wzh/kira`. Its existing CPAL 0.15.3 WASAPI teardown pin `65ac8a6ac1a635cc26bfc5af331295b052044908` is unchanged.
-- `shinki/shinki-emu-siglus_rs` depends on `shinki-emu-abi` (C ABI v3) and host-side `shinki-emu-build` from `Project-Shinkirou/ShinkiEMU@cb8d9dd22d7d0ab129085b324c94d6dc81fa19e3`. License texts and notices are in `shinki/THIRD_PARTY_NOTICES.md`.
+- `shinki/shinki-emu-siglus_rs` uses the ABI v3 types from `Project-Shinkirou/ShinkiEMU@cf825f64d73d8856f763d75708d4bf0d995e3de4` and the host-side `shinki-emu-build` helper from `9cd899babbb54cbc84c3e9fbddfe192c2f9200c8`. License texts and notices are in `shinki/THIRD_PARTY_NOTICES.md`.
 
 ## Native baseline fixes
 
@@ -25,10 +25,11 @@
 ## ShinkiEMU adapter
 
 - `shinki/shinki-emu-siglus_rs` is a standalone Cargo workspace (own `Cargo.lock`) with package `shinki-emu-siglus_rs` and library `shinki_emu_siglus_rs` (`rlib` + `cdylib`). It holds the C ABI boundary, describe/probe, input mapping, native worker, typed platform bridge and immutable CPU leases. No adapter code remains in RoukakuEngine.
-- Static registration uses `query`. The `dynamic` feature exports `shinki_emu_query` from `shinki_emu_siglus_rs.dll`, returning the same `CoreApi`, and enables `shinki-emu-abi/diagnostic-bridge` to install the shared log bridge; static builds reuse the host subscriber. `initialize` precedes describe/probe/open.
+- Static registration uses `query`. The `dynamic` feature exports `shinki_emu_query` from the shared library, returning the same `CoreApi`, and enables `shinki-emu-abi/diagnostic-bridge` to install the shared log bridge; static builds reuse the host subscriber. `initialize` precedes describe/probe/open.
 - The adapter disables `siglus_scene_vm` defaults and explicitly keeps `native-audio` and `pausable-clock`. The VM's default `android-game-activity` feature selects Winit's GameActivity backend and standalone `android_main`; embedded Android hosts supply their own activity backend and entry point, so the Manager can use Slint's NativeActivity without enabling GameActivity.
 - Embedded Android builds omit Winit, its IME/window constructor and its activity entry point. They render through the existing raw-window/offscreen constructors and the host's lifecycle callbacks. This applies to both independently built dynamic cores and static embedding; standalone `android-game-activity` builds retain Winit and GameActivity.
 - Extension queries for `module_owner` and unknown extensions return `UNSUPPORTED` and clear the output pointer without touching global error or session state; later queries and successful calls do not inherit the rejection.
+- On explicit activation, the dynamic Android core exposes `AndroidContextV1` through `CoreApi.extension("shinki.emu.android_context", 1)`. Its initializer binds the core-local `ndk_context` for CPAL to the process JavaVM and the host-owned, process-lifetime Application global reference. Reusing the same pair succeeds; a different pair is rejected. Opening a session requires a successful binding. Querying the extension does not initialize audio, and binding does not install the standalone logger or panic hook.
 - The worker calls the original `SiglusHost::new_with_renderer_sync` / `step`, keeping the native proc stack, renderer, Kira, movies, input and savedata. The host passes no elapsed time and never advances the VM.
 - Output keeps the original complete offscreen frame (sprite/wipe/shader/Emote/text/system UI) and its asynchronous single-staging readback. Three Arc CPU slots apply back-pressure; leases are not copied or extended to a fourth slot, and the five-second map deadline is not renewed by polling or resize.
 - CPU leases are independent of session/device, stay valid after close and can be released on any thread. Their identity covers session/output/generation; successful native load/restart updates the context and cancels stale maps and platform requests.
