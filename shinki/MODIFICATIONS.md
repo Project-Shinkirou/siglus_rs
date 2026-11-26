@@ -68,7 +68,7 @@ Public generated fixtures in `crates/siglus_scene_vm/tests/localization_resource
 
 ## Managed save isolation
 
-The ABI layout is unchanged. The adapter's typed schema adds `save_root`, a string with an empty default. An empty value selects platform application data (`LOCALAPPDATA`, macOS Application Support, or XDG data/HOME), namespaced by the canonical game path. Explicit roots must be absolute and outside the game tree and original save directories.
+The ABI layout is unchanged. The adapter's typed schema adds `save_root`, a string with an empty default. An empty value selects platform application data (`LOCALAPPDATA`, macOS Application Support, or XDG data/HOME), namespaced by the canonical game path. On Android it uses the files directory of the Application bound through `AndroidContextV1`; the Manager's existing `SHINKI_EMU_DATA_DIR` override still relocates the namespace. This preserves `<app-data>/siglus_rs/saves/<canonical-game-sha256>` for existing installations. Explicit roots bypass the default and must be absolute and outside the game tree and original save directories.
 
 Each runtime then selects an immutable namespace containing the language and SHA-256 identity of its selected Scene/Gameexe pair. It never imports or migrates installation saves. Config/global/read/local saves, slot edits and copies, thumbnails, captures, backlog exports and Twitter state all use that location. Capture output paths cannot escape it. Text/capture readers reject traversal or links into the installation's original save directories, while normal game assets remain readable.
 

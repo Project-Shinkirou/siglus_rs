@@ -76,6 +76,60 @@ pub fn ndk_context_initialized() -> bool {
     ANDROID_CONTEXT.get().is_some()
 }
 
+pub(crate) fn internal_files_dir() -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    use jni::{
+        JavaVM, jni_sig, jni_str,
+        objects::{JObject, JString},
+        refs::Cast,
+    };
+
+    anyhow::ensure!(
+        ndk_context_initialized(),
+        "Android application context is not initialized"
+    );
+    let context = ndk_context::android_context();
+    // SAFETY: the binding keeps the JavaVM and Application global reference
+    // valid for the lifetime of the library.
+    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
+    let application = context.context().cast();
+    vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<_> {
+        let result = (|| {
+            // SAFETY: borrow the existing global reference without taking ownership.
+            let application = unsafe { Cast::<JObject>::from_raw_unchecked(&application) };
+            let directory = env
+                .call_method(
+                    &application,
+                    jni_str!("getFilesDir"),
+                    jni_sig!("()Ljava/io/File;"),
+                    &[],
+                )?
+                .l()?;
+            let path = env
+                .call_method(
+                    &directory,
+                    jni_str!("getAbsolutePath"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            env.cast_local::<JString>(path)?.try_to_string(env)
+        })();
+        if result.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
+        result
+    })
+    .map(std::path::PathBuf::from)
+    .context("get Android application files directory")
+}
+
+#[cfg(test)]
+#[test]
+fn unbound_android_context_cannot_supply_a_save_directory() {
+    assert!(internal_files_dir().is_err());
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn siglus_android_init_context(
     java_vm_ptr: *mut c_void,

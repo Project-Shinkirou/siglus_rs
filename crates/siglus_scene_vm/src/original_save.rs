@@ -980,13 +980,24 @@ impl<'a> OriginalStreamReader<'a> {
 
 /// Default embedded storage lives in application data, never in the game tree.
 pub fn default_managed_save_root(project_dir: &Path) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join("Library").join("Application Support"));
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    let base = Some(match std::env::var_os("SHINKI_EMU_DATA_DIR") {
+        // Manager's existing data-root override also relocated legacy saves.
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                bail!("SHINKI_EMU_DATA_DIR must be absolute");
+            }
+            path
+        }
+        None => crate::android_host::internal_files_dir()?,
+    });
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
     });
@@ -994,8 +1005,34 @@ pub fn default_managed_save_root(project_dir: &Path) -> Result<PathBuf> {
     let base: Option<PathBuf> = None;
     let base = base.ok_or_else(|| anyhow!("application-data directory is unavailable; set save_root explicitly"))?;
     let canonical = fs::canonicalize(project_dir).context("canonicalize game identity for saves")?;
-    let identity = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
-    Ok(base.join("siglus_rs").join("saves").join(format!("{identity:x}")))
+    Ok(managed_save_root_for_identity(&base, &canonical))
+}
+
+fn managed_save_root_for_identity(base: &Path, canonical_game: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+
+    let identity = Sha256::digest(canonical_game.as_os_str().as_encoded_bytes());
+    base.join("siglus_rs")
+        .join("saves")
+        .join(format!("{identity:x}"))
+}
+
+#[cfg(test)]
+#[test]
+fn android_default_keeps_the_existing_rewrite_slot_root() {
+    // The on-device save used the canonical form (/data/data), not the
+    // /data/user/0 spelling or the input DocumentsProvider URI.
+    let files = Path::new("/data/data/org.shinkirou.shinkiemu/files");
+    let game = Path::new(
+        "/data/data/org.shinkirou.shinkiemu/files/exports/localized-output-1795149736856",
+    );
+    assert_eq!(
+        managed_save_root_for_identity(files, game),
+        files
+            .join("siglus_rs")
+            .join("saves")
+            .join("4a2013d35483827efc1d456e6e661b35c9b31b56eaf20859a0186e08f16862eb")
+    );
 }
 
 /// Resolve a host-owned save namespace without creating or importing any files.

@@ -230,6 +230,26 @@ pub(super) unsafe extern "C" fn open(
         Ok(())
     })
 }
+
+fn resolve_save_root(game: &std::path::Path, configured: Option<PathBuf>) -> Result<PathBuf> {
+    match configured {
+        Some(root) => Ok(root),
+        None => siglus_scene_vm::original_save::default_managed_save_root(game)
+            .map_err(Failure::native),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_save_root_bypasses_default_resolution() {
+    let game = std::path::Path::new("");
+    let configured = std::env::temp_dir().join("explicit-save-root");
+    assert_eq!(
+        resolve_save_root(game, Some(configured.clone())).unwrap(),
+        configured
+    );
+}
+
 fn run(
     shared: &Shared,
     path: PathBuf,
@@ -239,11 +259,7 @@ fn run(
 ) -> Result<()> {
     shared.host_cancel.check(shared.epoch)?;
     let resource_language = options.resource_language;
-    let save_root = match options.save_root {
-        Some(root) => root,
-        None => siglus_scene_vm::original_save::default_managed_save_root(&path)
-            .map_err(Failure::native)?,
-    };
+    let save_root = resolve_save_root(&path, options.save_root)?;
     let (width, height) = configuration::screen_size(&path, resource_language)?;
     shared.host_cancel.check(shared.epoch)?;
     let renderer =
