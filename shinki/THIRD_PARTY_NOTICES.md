@@ -23,13 +23,21 @@ distribution of `shinki_emu_siglus_rs.dll`.
   `a299b42690094a71885f6ed97dc504c4038da9a7` from `2018wzh/kira`, dual
   licensed MIT / Apache-2.0 (`vendor/kira/LICENSE-MIT`,
   `vendor/kira/LICENSE-APACHE`).
-- CPAL 0.15.3 git dependency `2018wzh/cpal@65ac8a6ac1a635cc26bfc5af331295b052044908`
+- CPAL 0.15.3 git dependency `Project-Shinkirou/cpal@65ac8a6ac1a635cc26bfc5af331295b052044908`
   (WASAPI teardown fix), Apache-2.0, license shipped in its source.
+
+## MS PGothic
+
+`crates/siglus_scene_vm/assets/fonts/default.ttf` is the original Microsoft-supplied
+MS PGothic face (font data attributed to Ricoh and typeface to RYOBI IMAGIX).
+The adapter embeds this font on desktop, Android, and iOS. The project's MPL-2.0
+does not cover it. Before distributing a binary containing the font, confirm
+authorization for the complete embedded font and preserve the required notices.
 
 ## Noto Sans SC
 
 Windows and Android render missing glyphs with the unmodified [ShinkiEMU Noto
-Sans SC asset](https://github.com/Project-Shinkirou/ShinkiEMU/blob/051a05bceff139e60ef6f973781ffa1f093fb2fc/Assets/Fonts/NotoSansSC-Variable.ttf).
+Sans SC asset](https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit/blob/58d00070ebe02030de1cde9e3d91abd696201067/Assets/Fonts/NotoSansSC-Variable.ttf).
 Its SHA-256 is `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`.
 The font is copyright 2014–2021 Adobe, with Reserved Font Name `Source`,
 and licensed under SIL Open Font License 1.1. The unmodified font and
@@ -39,21 +47,21 @@ the adapter's build manifest includes that license in its packages.
 ## ShinkiEMU
 
 `shinki-emu-abi` and the host-side `shinki-emu-build` come from
-[`Project-Shinkirou/ShinkiEMU@cb8d9dd22d7d0ab129085b324c94d6dc81fa19e3`](https://github.com/Project-Shinkirou/ShinkiEMU/commit/cb8d9dd22d7d0ab129085b324c94d6dc81fa19e3),
+[`Project-Shinkirou/ShinkiEMU-CoreKit@58d00070ebe02030de1cde9e3d91abd696201067`](https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit/commit/58d00070ebe02030de1cde9e3d91abd696201067),
 MIT OR Apache-2.0.
 
 ## RoukakuEngine
 
 The explicit desktop-headless output reuses `roukaku-platform-common::NullAudioDevice`
 and its bounded PCM lane from
-[`Project-Shinkirou/RoukakuEngine@374a7a20780153766d9d0256e4cf4d7754fd02f9`](https://github.com/Project-Shinkirou/RoukakuEngine/commit/374a7a20780153766d9d0256e4cf4d7754fd02f9),
+[`Project-Shinkirou/RoukakuEngine@794891a13f4daae32046871cba5fa4ca3e3b87db`](https://github.com/Project-Shinkirou/RoukakuEngine/commit/794891a13f4daae32046871cba5fa4ca3e3b87db),
 MIT OR Apache-2.0. Cargo resolves the original implementation, rather than a
 copied device or a mock mixer. The corresponding-source and Rust-license
 collection include these pinned packages and their license texts.
 
 ## Registry dependencies
 
-Registry crates (wgpu 0.20, winit 0.31.0-beta.3, egui 0.28, ab_glyph,
+Registry crates (wgpu 30, winit 0.31.0-beta.3, egui 0.36, ab_glyph,
 encoding_rs, sha2 and their transitive closure) are resolved from crates.io and
 carry their own licenses. `shinki/shinki-emu-siglus_rs/Cargo.lock` records the set
 compiled into the adapter.

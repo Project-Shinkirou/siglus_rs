@@ -9,6 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut manifest = CoreBuildManifest::new("siglus_rs", "rust-cdylib")?;
     if manifest.target.ends_with("-apple-darwin") {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libshinki_emu_siglus_rs.dylib");
+    } else if manifest.target.contains("-apple-ios") {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/siglus_rs.framework/siglus_rs");
     }
     for path in [
         "LICENSE-MPL-2.0",
@@ -16,6 +18,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "shinki/MODIFICATIONS.md",
         "vendor/kira/LICENSE-MIT",
         "vendor/kira/LICENSE-APACHE",
+        "vendor/eluna_rs/LICENSE-MPL-2.0",
+        "crates/na_mpeg2_decoder/LICENSE-LGPL-2.1",
+        "crates/na_mpeg2_decoder/NOTICE.md",
+        "crates/na_wmv_player/LICENSE-LGPL-2.1",
+        "crates/na_wmv_player/NOTICE.md",
+        "crates/theora-rs/COPYING",
+        "crates/theora-rs/NOTICE.md",
         "crates/siglus_scene_vm/assets/font-fallback/OFL-NotoSansSC.txt",
     ] {
         manifest.licenses.push(BuildAsset {

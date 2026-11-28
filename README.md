@@ -8,6 +8,12 @@ This project is non-commercial and intended for research purposes.
 
 <br clear="left"/>
 
+## ShinkiEMU core CI
+
+Initialize `vendor/kira` with `git submodule update --init --recursive`. CI runs the fork's locked `shinki-emu-siglus_rs` adapter tests with `dynamic` and reports release builds for Windows, Linux, both macOS and Android architectures, and the three iOS device/simulator targets. Android and iOS tests run on the desktop build host; CI links the target cdylib for Android API 28 or as an unsigned iOS framework input.
+
+All targets retain the original MS PGothic font. Build/test does not stage or upload binaries; see the [font notices](shinki/THIRD_PARTY_NOTICES.md#ms-pgothic) before redistributing an embedded build.
+
 ## Native runtime lifetime
 
 The optional `siglus_scene_vm/pausable-clock` feature provides
