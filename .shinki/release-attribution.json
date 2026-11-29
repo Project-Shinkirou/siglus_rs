@@ -1,0 +1,10 @@
+{
+  "adapter_branch": "shinki-cjk-glyph-fallback",
+  "release_sequence": 4,
+  "upstream_identity": {
+    "repo": "https://github.com/xmoezzz/siglus_rs",
+    "ref_kind": "tag",
+    "ref_name": "1.0.0",
+    "commit": "5f358ef1360b0439e92aed2b749e8f25d8721954"
+  }
+}

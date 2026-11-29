@@ -14,6 +14,8 @@ Initialize `vendor/kira` with `git submodule update --init --recursive`. CI runs
 
 All targets retain the original MS PGothic font. Build/test does not stage or upload binaries; see the [font notices](shinki/THIRD_PARTY_NOTICES.md#ms-pgothic) before redistributing an embedded build.
 
+Private Framework staging uses the tracked [release attribution](.shinki/release-attribution.json). It records the existing upstream pin and sequence; it does not authorize redistribution.
+
 ## Native runtime lifetime
 
 The optional `siglus_scene_vm/pausable-clock` feature provides
