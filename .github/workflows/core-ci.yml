@@ -5,12 +5,32 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      attribution:
+        description: Reviewed, tracked attribution JSON; leave empty to run build/test only
+        type: string
+        default: ''
+      target:
+        description: Target to stage when attribution is supplied
+        type: choice
+        default: x86_64-pc-windows-msvc
+        options:
+          - x86_64-pc-windows-msvc
+          - x86_64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - aarch64-linux-android
+          - x86_64-linux-android
+          - aarch64-apple-ios
+          - aarch64-apple-ios-sim
+          - x86_64-apple-ios
 
 permissions:
   contents: read
 
 jobs:
   build-test:
+    if: inputs.attribution == ''
     name: Build/test (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
@@ -59,3 +79,16 @@ jobs:
           CORE_TARGET: ${{ matrix.target }}
           CORE_MODE: ${{ matrix.mode }}
         run: python .shinki/core-ci.py --target "$CORE_TARGET" --mode "$CORE_MODE" --out "$RUNNER_TEMP/core-build-input"
+
+  stage:
+    if: github.event_name == 'workflow_dispatch' && inputs.attribution != ''
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@58d00070ebe02030de1cde9e3d91abd696201067
+    with:
+      corekit-rev: 58d00070ebe02030de1cde9e3d91abd696201067
+      runner: ${{ inputs.target == 'x86_64-pc-windows-msvc' && 'windows-2022' || startsWith(inputs.target, 'x86_64-apple-') && 'macos-15-intel' || startsWith(inputs.target, 'aarch64-apple-') && 'macos-15' || 'ubuntu-24.04' }}
+      target: ${{ inputs.target }}
+      mode: ${{ contains(inputs.target, '-apple-ios') && 'signed-input' || 'standalone' }}
+      plugin-id: siglus_rs
+      producer: shinki-emu-siglus_rs
+      attribution: ${{ inputs.attribution }}
+      upload: false
