@@ -1,13 +1,9 @@
-name: Build Artifacts
+name: Upstream Release
 
 on:
   push:
-    branches:
-      - "**"
     tags:
       - "v*"
-  pull_request:
-    branches: ["main"]
 
 permissions:
   contents: read
@@ -713,69 +709,6 @@ jobs:
           name: siglus-android
           path: dist/android_ci/app-release.apk
           if-no-files-found: error
-
-  prerelease:
-    name: Publish GitHub Pre-release (non-tag pushes only)
-    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
-    needs: [meta, linux_x86_64, linux_aarch64, freebsd, wasm, vita, switch, macos, ios, windows, android]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: siglus-prerelease
-      cancel-in-progress: true
-
-    steps:
-      - name: Download all workflow artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: _artifacts
-
-      - name: Compute short SHA
-        id: vars
-        run: |
-          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      - name: Recreate pre-release from scratch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-
-          if gh release view pre-release >/dev/null 2>&1; then
-            gh release delete pre-release --cleanup-tag -y
-          fi
-
-          NOTES="$(cat <<EOF
-          Rolling pre-release from non-tag push
-
-          Version: v${{ needs.meta.outputs.version }}
-          Commit: ${{ github.sha }}
-          Short SHA: ${{ steps.vars.outputs.short_sha }}
-          EOF
-          )"
-
-          gh release create pre-release \
-            --prerelease \
-            --target "${{ github.sha }}" \
-            --title "siglus v${{ needs.meta.outputs.version }} pre-release (${{ steps.vars.outputs.short_sha }})" \
-            --notes "$NOTES"
-
-          gh release upload pre-release \
-            _artifacts/siglus-linux-x86_64/siglus-linux-x86_64.tar.gz \
-            _artifacts/siglus-linux-aarch64/siglus-linux-aarch64.tar.gz \
-            _artifacts/siglus-freebsd-x86_64/siglus-freebsd-x86_64.tar.gz \
-            _artifacts/siglus-wasm/siglus_rs-wasm.zip \
-            _artifacts/siglus-psvita/siglus-psvita.vpk \
-            _artifacts/siglus-switch/siglus-switch.nro \
-            _artifacts/siglus-macos-arm64/siglus-macos-arm64.app.tar.gz \
-            _artifacts/siglus-macos-x86_64/siglus-macos-x86_64.app.tar.gz \
-            _artifacts/siglus-macos-universal/Siglus-universal.dmg \
-            _artifacts/siglus-ios/SiglusLauncher.ipa \
-            _artifacts/siglus-windows/siglus.exe \
-            _artifacts/siglus-windows/siglus_arm64.exe \
-            _artifacts/siglus-android/app-release.apk
 
   release:
     name: Publish GitHub Release (tags only)
