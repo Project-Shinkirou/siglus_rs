@@ -50,7 +50,7 @@ jobs:
     uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@fbdd0aeb124eb1e5fa8c5f07929fe77464a35961
     with:
       corekit-rev: fbdd0aeb124eb1e5fa8c5f07929fe77464a35961
-      runner: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-2022' || matrix.target == 'aarch64-apple-darwin' && 'macos-15' || matrix.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'ubuntu-24.04' }}
+      runner: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-2022' || endsWith(matrix.target, '-apple-darwin') && 'macos-15-intel' || 'ubuntu-24.04' }}
       target: ${{ matrix.target }}
       mode: standalone
       plugin-id: siglus_rs

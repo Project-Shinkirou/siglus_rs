@@ -144,6 +144,16 @@ def verify_report(path, target):
     return library[1]
 
 
+def verify_cross_macos(image, env):
+    archs = run("xcrun", "lipo", "-archs", image, capture_output=True, text=True, env=env)
+    if archs.stdout.split() != ["arm64"]:
+        raise RuntimeError(f"expected a thin ARM64 Mach-O image: {image}")
+    exports = run("xcrun", "nm", "-gUj", image, capture_output=True, text=True, env=env)
+    if "_shinki_emu_query" not in exports.stdout.splitlines():
+        raise RuntimeError(f"missing macOS ARM64 ABI query export: {image}")
+    print("Intel cross-build: ARM64 Mach-O and ABI export verified; no ARM64 code executed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=TARGETS)
@@ -169,7 +179,8 @@ def main():
         expected_host = target.split("-")[0] + "-apple-darwin"
     if android:
         expected_host = "x86_64-unknown-linux-gnu"
-    if host != expected_host:
+    cross_macos = host == "x86_64-apple-darwin" and target == "aarch64-apple-darwin"
+    if host != expected_host and not cross_macos:
         parser.error(f"{target} requires a {expected_host} runner, found {host}")
     setup_host(host, env)
     env.setdefault("CARGO_TARGET_DIR", str(out.parent / "cargo-target"))
@@ -203,6 +214,8 @@ def main():
                     print(rendered, file=sys.stderr, end="")
         build.check_returncode()
     image = verify_report(partial, target)
+    if cross_macos:
+        verify_cross_macos(image, target_env)
     partial.replace(messages)
     summary = f"{PACKAGE}: tests passed on {host}; release {image.name} built for {target} ({args.mode})."
     print(summary)
