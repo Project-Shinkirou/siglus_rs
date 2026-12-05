@@ -3735,6 +3735,7 @@ version = "1.0.0"
 dependencies = [
  "oboe",
  "pollster",
+ "serde_json",
  "shinki-emu-abi",
  "shinki-emu-build",
  "siglus_compiler_common",

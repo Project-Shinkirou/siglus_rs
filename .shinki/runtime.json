@@ -1,0 +1,7 @@
+{
+  "display_name": "siglus-rs",
+  "android_context": "required",
+  "implementations": [
+    { "plugin_id": "siglus_rs", "family_id": "siglus" }
+  ]
+}

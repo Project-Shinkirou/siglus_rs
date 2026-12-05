@@ -27,6 +27,7 @@ pollster = "0.3"
 oboe = { version = "=0.6.1", features = ["shared-stdcxx"] }
 
 [dev-dependencies]
+serde_json = "1"
 siglus_compiler_common = { path = "../../crates/siglus_compiler_common" }
 siglus_key_recovery = { path = "../../crates/siglus_key_recovery" }
 
