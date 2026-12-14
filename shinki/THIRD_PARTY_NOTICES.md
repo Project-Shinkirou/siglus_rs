@@ -23,8 +23,7 @@ distribution of `shinki_emu_siglus_rs.dll`.
   `a299b42690094a71885f6ed97dc504c4038da9a7` from `2018wzh/kira`, dual
   licensed MIT / Apache-2.0 (`vendor/kira/LICENSE-MIT`,
   `vendor/kira/LICENSE-APACHE`).
-- CPAL 0.15.3 git dependency `Project-Shinkirou/cpal@65ac8a6ac1a635cc26bfc5af331295b052044908`
-  (WASAPI teardown fix), Apache-2.0, license shipped in its source.
+- CPAL 0.15.3 from crates.io, Apache-2.0.
 
 ## MS PGothic
 

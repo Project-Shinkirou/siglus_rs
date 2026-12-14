@@ -294,7 +294,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "clap",
- "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal",
  "encoding_rs",
  "engine-detect",
  "game_fs",
@@ -866,28 +866,6 @@ name = "cpal"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "873dab07c8f743075e57f524c583985fbaf745602acbe916a01539364369a779"
-dependencies = [
- "alsa",
- "core-foundation-sys",
- "coreaudio-rs",
- "dasp_sample",
- "jni 0.21.1",
- "js-sys",
- "libc",
- "mach2",
- "ndk 0.8.0",
- "ndk-context",
- "oboe",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "windows 0.54.0",
-]
-
-[[package]]
-name = "cpal"
-version = "0.15.3"
-source = "git+https://github.com/Project-Shinkirou/cpal.git?rev=65ac8a6ac1a635cc26bfc5af331295b052044908#65ac8a6ac1a635cc26bfc5af331295b052044908"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -2254,7 +2232,7 @@ version = "0.9.6"
 dependencies = [
  "approx",
  "assert_no_alloc",
- "cpal 0.15.3 (git+https://github.com/Project-Shinkirou/cpal.git?rev=65ac8a6ac1a635cc26bfc5af331295b052044908)",
+ "cpal",
  "glam",
  "mint",
  "paste",
@@ -2271,7 +2249,7 @@ version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb5a9f9dff5e262540b628b00d5e1a772270a962d6869f8695bb24832ff3b394"
 dependencies = [
- "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal",
  "glam",
  "mint",
  "paste",
@@ -3455,7 +3433,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "clap",
- "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal",
  "encoding_rs",
  "game_fs",
  "image",
@@ -3651,7 +3629,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1bb7b48ee48471f55da122c0044fcc7600cfcc85db88240b89cb832935e611"
 dependencies = [
  "claxon",
- "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal",
  "hound",
  "lewton",
  "symphonia",
@@ -6488,7 +6466,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "byteorder",
- "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal",
  "crossbeam-channel",
  "env_logger 0.10.2",
  "kira 0.9.6 (registry+https://github.com/rust-lang/crates.io-index)",
