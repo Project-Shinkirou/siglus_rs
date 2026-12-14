@@ -29,12 +29,39 @@ static int16_t audio_buffers[AudioBufferCount][AudioBufferStorageFrames * 2]
     __attribute__((aligned(0x1000)));
 static bool audio_renderer_initialized;
 static bool audio_driver_initialized;
+static char player_error[0x800];
+
+/* Rust reports recoverable errors to the native shell, which keeps the
+ * message visible until the player dismisses the system dialog. */
+void siglus_switch_set_error(const char* message) {
+    snprintf(player_error, sizeof(player_error), "%s", message);
+}
+
+static void show_player_error(const char* message) {
+    const char* details = "Siglus Switch could not continue.\n\nLog: sdmc:/switch/siglus_rs/siglus_switch.log";
+    Result rc;
+    // Application errors require full application mode on current firmware.
+    // Homebrew launched as an applet must use the system variant instead.
+    if (appletGetAppletType() == AppletType_Application) {
+        ErrorApplicationConfig config;
+        rc = errorApplicationCreate(&config, message, details);
+        if (R_SUCCEEDED(rc)) rc = errorApplicationShow(&config);
+    } else {
+        ErrorSystemConfig config;
+        rc = errorSystemCreate(&config, message, details);
+        if (R_SUCCEEDED(rc)) rc = errorSystemShow(&config);
+    }
+    if (R_FAILED(rc)) {
+        fprintf(stderr, "Could not show error dialog: 0x%08x\n%s\n", rc, message);
+    }
+}
 
 /* Rust owns the existing SiglusHost/SceneVm.  libnx owns the process and
  * presentation lifetime; no desktop event loop or WGPU object is involved. */
 extern void* siglus_switch_engine_create(const char* project_dir, uint32_t width, uint32_t height);
 extern bool siglus_switch_engine_step(void* host, uint32_t dt_ms);
 extern void siglus_switch_engine_gamepad(void* host, uint8_t button, bool down);
+extern void siglus_switch_engine_move_pointer(void* host, int32_t x, int32_t y, double seconds);
 extern void siglus_switch_engine_touch(void* host, int32_t phase, double x, double y);
 extern void siglus_switch_engine_destroy(void* host);
 extern void siglus_switch_audio_render_i16(int16_t* dst, size_t frames);
@@ -86,10 +113,19 @@ Result __wrap_nvAddressSpaceMap(NvAddressSpace* address_space, u32 handle,
 }
 
 static const char* select_game_root(void) {
-    FILE* const scene_package = fopen("romfs:/game/Scene.pck", "rb");
-    if (scene_package != NULL) {
-        fclose(scene_package);
-        return RomfsGameRoot;
+    /* RomFS is case-sensitive while PC game data occasionally spells the
+       scene package differently; the Rust engine resolves case on its own,
+       so the shell only probes the common spellings for the root choice. */
+    static const char* const scene_packages[] = {
+        "romfs:/game/Scene.pck",
+        "romfs:/game/scene.pck",
+    };
+    for (size_t i = 0; i < sizeof(scene_packages) / sizeof(scene_packages[0]); ++i) {
+        FILE* const scene_package = fopen(scene_packages[i], "rb");
+        if (scene_package != NULL) {
+            fclose(scene_package);
+            return RomfsGameRoot;
+        }
     }
     return SdmcGameRoot;
 }
@@ -208,6 +244,10 @@ int main(void) {
     Result rc = romfsMountSelf("romfs");
     log_startup_result("romfsMountSelf", rc);
     if (R_FAILED(rc)) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "Could not mount the NRO resources (0x%08x). Copy the complete siglus-switch.nro again.", rc);
+        show_player_error(message);
         return 1;
     }
 
@@ -219,11 +259,10 @@ int main(void) {
                                                siglus_gpu_display_width(),
                                                siglus_gpu_display_height());
     if (engine == NULL) {
-        // A missing/corrupt GameData tree must not look like a hung black
-        // screen. Rust has already reported the resource/startup error; leave
-        // the applet cleanly so homebrew launchers can surface the failure.
         exit_audio();
         siglus_gpu_exit();
+        show_player_error(player_error[0] ? player_error :
+                          "Could not load the game. Check sdmc:/switch/siglus_rs/game/ and siglus_switch.log.");
         romfsExit();
         return 1;
     }
@@ -238,18 +277,16 @@ int main(void) {
     bool first_frame = true;
     unsigned frame_count = 0;
     uint64_t period_start = armGetSystemTick();
+    uint64_t last_input_tick = period_start;
     siglus_switch_log_message("siglus_switch: main-loop enter\n");
     while (appletMainLoop()) {
         padUpdate(&pad);
         const uint64_t buttons_down = padGetButtonsDown(&pad);
         const uint64_t buttons_up = padGetButtonsUp(&pad);
-        if (engine != NULL) {
-            for (uint8_t button = 0; button < 32; ++button) {
-                const uint64_t bit = UINT64_C(1) << button;
-                if (buttons_down & bit) siglus_switch_engine_gamepad(engine, button, true);
-                if (buttons_up & bit) siglus_switch_engine_gamepad(engine, button, false);
-            }
-        }
+        const uint64_t input_tick = armGetSystemTick();
+        const double input_seconds =
+            (double)(input_tick - last_input_tick) / armGetSystemTickFreq();
+        last_input_tick = input_tick;
         HidTouchScreenState touch_state;
         const size_t touch_state_count = hidGetTouchScreenStates(&touch_state, 1);
         const bool has_touch = touch_state_count != 0 && touch_state.count > 0;
@@ -266,6 +303,26 @@ int main(void) {
             siglus_switch_engine_touch(engine, 2, last_touch_x, last_touch_y);
         }
         touch_active = has_touch;
+        if (engine != NULL) {
+            const uint64_t right_stick_directions =
+                HidNpadButton_StickRLeft | HidNpadButton_StickRRight |
+                HidNpadButton_StickRUp | HidNpadButton_StickRDown;
+            // Use the controller's existing direction bits to ignore stick drift.
+            if (padGetButtons(&pad) & right_stick_directions) {
+                const HidAnalogStickState stick = padGetStickPos(&pad, 1);
+                siglus_switch_engine_move_pointer(engine, stick.x, stick.y, input_seconds);
+            }
+            for (uint8_t button = 0; button < 32; ++button) {
+                const uint64_t bit = UINT64_C(1) << button;
+                if (buttons_down & bit) siglus_switch_engine_gamepad(engine, button, true);
+            }
+            // Presses precede releases so moving a held direction between the
+            // D-pad and left stick in one poll does not generate a second step.
+            for (uint8_t button = 0; button < 32; ++button) {
+                const uint64_t bit = UINT64_C(1) << button;
+                if (buttons_up & bit) siglus_switch_engine_gamepad(engine, button, false);
+            }
+        }
         if (first_frame) siglus_switch_log_message("siglus_switch: first-frame step begin\n");
         if (engine != NULL && siglus_switch_engine_step(engine, 16)) {
             break;
@@ -288,6 +345,7 @@ int main(void) {
 
     exit_audio();
     siglus_gpu_exit();
+    if (player_error[0]) show_player_error(player_error);
     romfsExit();
-    return 0;
+    return player_error[0] ? 1 : 0;
 }

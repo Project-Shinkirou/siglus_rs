@@ -4,12 +4,10 @@
 //! game-local fonts first, then engine-local fonts, then the compile-time
 //! embedded default font, then platform fonts. If no font can be loaded, a
 //! small ASCII bitmap fallback is used only to keep debug text visible.
-//! On Windows and Android, a missing glyph may use the bundled OFL CJK face
-//! without changing the selected face or line height.
 
 use crate::assets::RgbaImage;
 use crate::image_manager::{ImageHandle, ImageManager};
-use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontArc, FontRef, PxScale, ScaleFont, point};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -18,34 +16,6 @@ static MISSING_CONFIGURED_FONTS_LOGGED: OnceLock<Mutex<HashSet<String>>> = OnceL
 
 // Share one embedded font allocation between game text and desktop dialogs.
 pub(crate) static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/default.ttf");
-
-#[cfg(any(target_os = "windows", target_os = "android"))]
-fn embedded_cjk_fallback() -> Option<&'static FontArc> {
-    use ab_glyph::VariableFont;
-
-    static FONT: std::sync::LazyLock<Option<FontArc>> = std::sync::LazyLock::new(|| {
-        let mut font = FontRef::try_from_slice(include_bytes!(
-            "../assets/font-fallback/NotoSansSC-Variable.ttf"
-        ))
-        .ok()?;
-        // The variable asset's default is Thin; use Regular beside the primary face.
-        font.set_variation(b"wght", 400.0);
-        Some(FontArc::from(font))
-    });
-    FONT.as_ref()
-}
-
-fn glyph_face(font: &FontArc, ch: char) -> (&FontArc, GlyphId) {
-    let glyph = font.glyph_id(ch);
-    #[cfg(any(target_os = "windows", target_os = "android"))]
-    if glyph.0 == 0 && let Some(fallback) = embedded_cjk_fallback() {
-        let fallback_glyph = fallback.glyph_id(ch);
-        if fallback_glyph.0 != 0 {
-            return (fallback, fallback_glyph);
-        }
-    }
-    (font, glyph)
-}
 
 fn log_missing_configured_font_once(requested_name: &str, fallback: Option<&Path>) {
     let key = normalize_font_name_for_match(requested_name.trim_start_matches('@'));
@@ -162,9 +132,17 @@ impl Default for TextStyle {
 
 #[derive(Debug, Default)]
 pub struct FontCache {
+    layout_profile: crate::text_layout::TextLayoutProfile,
     font: Option<FontArc>,
     loaded_from: Option<PathBuf>,
     loaded_face_index: u32,
+    /// Baseline distance from the top of the em square, as a fraction of the em.
+    ///
+    /// Taken from the face's OS/2 typographic ascender. The layout cells are one
+    /// em tall, so this is where the baseline belongs; the hhea/win line box that
+    /// `as_scaled(...).ascent()` reports is much taller for modern CJK faces and
+    /// would draw text below the cell.
+    em_ascent_ratio: f32,
     /// Normalized engine-visible face name used to select `font`.
     ///
     /// The original engine clears its glyph cache whenever the effective
@@ -172,20 +150,185 @@ pub struct FontCache {
     /// the same invalidation boundary instead of pinning the first loaded face
     /// for the lifetime of the process.
     requested_name: String,
+    /// Exact spelling for the allocation-free fast path before normalization.
+    requested_name_spelling: String,
     /// Faces already resolved, by normalized request: switching back to a
     /// face neither rescans the font directories nor reads a font file
     /// again (each scan read whole files, tens of MiB, per switch).
-    resolved: std::collections::HashMap<String, (FontArc, Option<PathBuf>, u32)>,
+    resolved: std::collections::HashMap<String, (FontArc, Option<PathBuf>, u32, f32)>,
+    project_dir: Option<PathBuf>,
+    fallback_files: OnceLock<Vec<FallbackFontFile>>,
+    glyph_fallbacks: Mutex<std::collections::HashMap<char, Option<(usize, usize)>>>,
+}
+
+#[derive(Debug)]
+struct FallbackFontFile {
+    path: PathBuf,
+    faces: OnceLock<Vec<FontArc>>,
+}
+
+/// Keep line metrics and existing glyphs on the selected face. Only the
+/// outline/advance of a missing character comes from another face.
+#[derive(Clone, Copy)]
+struct ResolvedFonts<'a> {
+    primary: &'a FontArc,
+    cache: Option<&'a FontCache>,
+}
+
+impl std::ops::Deref for ResolvedFonts<'_> {
+    type Target = FontArc;
+    fn deref(&self) -> &FontArc {
+        self.primary
+    }
+}
+
+impl<'a> ResolvedFonts<'a> {
+    fn em_advance(self, ch: char) -> Option<f32> {
+        let font = self.for_char(ch);
+        let id = font.glyph_id(ch);
+        if id.0 == 0 {
+            return None;
+        }
+        let em = font.units_per_em()?;
+        let advance = font.h_advance_unscaled(id) / em;
+        (advance.is_finite() && advance > 0.0).then_some(advance)
+    }
+
+    fn cell(self, profile: crate::text_layout::TextLayoutProfile, ch: char, full: i64) -> i64 {
+        if profile.uses_font_metrics(ch)
+            && let Some(ratio) = self.em_advance(ch)
+        {
+            return (full as f32 * ratio).ceil().max(1.0) as i64;
+        }
+        profile.cell(ch, full)
+    }
+
+    fn for_char(self, ch: char) -> &'a FontArc {
+        self.cache
+            .map_or(self.primary, |cache| cache.font_for_char(self.primary, ch))
+    }
+
+    fn advance(self, ch: char, em_px: f32) -> f32 {
+        let font = self.for_char(ch);
+        let scaled = font.as_scaled(em_px_scale(font, em_px));
+        scaled.h_advance(scaled.glyph_id(ch)).max(0.0)
+    }
+
+    /// Distance from the top of an `em_px`-tall cell to the baseline.
+    ///
+    /// `as_scaled(...).ascent()` cannot be used for this: [`em_px_scale`] makes
+    /// the em square `em_px` tall, so that ascent is measured in the face's
+    /// (possibly much larger) line box. Use the typographic ascent that actually
+    /// sits inside the em square instead.
+    fn em_ascent(self, em_px: f32) -> f32 {
+        let ratio = self
+            .cache
+            .map(|cache| cache.em_ascent_ratio)
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            .unwrap_or_else(|| hhea_em_ascent_ratio(self.primary));
+        em_px.max(1.0) * ratio
+    }
+}
+
+/// Convert a Siglus/GDI font size (the em height of a negative `lfHeight`) to
+/// the pixel scale `ab_glyph` expects.
+///
+/// `ab_glyph::PxScale` is a line-height scale: `as_scaled(PxScale::from(n))`
+/// makes `ascent - descent` equal `n`. GDI's negative `lfHeight`, and therefore
+/// Siglus's `MOJI_SIZE`, specifies the em height instead. The two agree only
+/// when a font declares `ascent - descent == unitsPerEm` (MS Gothic, Motoya and
+/// the Summer Pockets faces do). Modern CJK faces such as Noto Sans CJK declare
+/// a much larger line box (`1.448x`), so rasterizing them with the size used
+/// directly drew every glyph at ~69% while the layout still advanced by the full
+/// em, producing small text with wide gaps.
+fn em_px_scale<F: Font>(font: &F, em_px: f32) -> PxScale {
+    let em_px = em_px.max(1.0);
+    let units_per_em = font.units_per_em().unwrap_or(0.0);
+    let line_height = font.ascent_unscaled() - font.descent_unscaled();
+    if units_per_em > 0.0 && line_height > 0.0 {
+        PxScale::from(em_px * line_height / units_per_em)
+    } else {
+        PxScale::from(em_px)
+    }
+}
+
+/// Baseline offset inside the em square from the face's OS/2 typographic
+/// ascender, as a fraction of the em. Returns `0.0` when the face has no usable
+/// OS/2 metrics so callers can fall back to [`hhea_em_ascent_ratio`].
+fn face_em_ascent_ratio(data: &[u8], face_index: u32) -> f32 {
+    let Ok(face) = ttf_parser::Face::parse(data, face_index) else {
+        return 0.0;
+    };
+    let units_per_em = face.units_per_em() as f32;
+    if units_per_em <= 0.0 {
+        return 0.0;
+    }
+    face.typographic_ascender()
+        .map(|ascender| ascender as f32 / units_per_em)
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+        .map(|ratio| ratio.min(1.0))
+        .unwrap_or(0.0)
+}
+
+/// Fallback baseline offset for faces whose OS/2 table is unavailable: the hhea
+/// ascent relative to the hhea line box, which is what the original renderer
+/// used before the em-height correction.
+fn hhea_em_ascent_ratio<F: Font>(font: &F) -> f32 {
+    let ascent = font.ascent_unscaled();
+    let line_height = ascent - font.descent_unscaled();
+    if ascent.is_finite() && line_height > 0.0 {
+        (ascent / line_height).clamp(0.0, 1.0)
+    } else {
+        0.88
+    }
 }
 
 impl FontCache {
     pub fn new() -> Self {
         Self {
+            layout_profile: Default::default(),
             font: None,
             loaded_from: None,
             loaded_face_index: 0,
+            em_ascent_ratio: 0.0,
             requested_name: String::new(),
+            requested_name_spelling: String::new(),
             resolved: std::collections::HashMap::new(),
+            project_dir: None,
+            fallback_files: OnceLock::new(),
+            glyph_fallbacks: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    pub fn layout_profile(&self) -> crate::text_layout::TextLayoutProfile {
+        self.layout_profile
+    }
+
+    pub fn display_cell_width(&self, ch: char, full: i64) -> i64 {
+        self.resolved_fonts().map_or_else(
+            || self.layout_profile.cell(ch, full),
+            |font| font.cell(self.layout_profile, ch, full),
+        )
+    }
+
+    pub fn cell_metrics(&self, text: &str) -> crate::text_layout::TextCellMetrics {
+        let mut metrics = crate::text_layout::TextCellMetrics::default();
+        if let Some(font) = self.resolved_fonts() {
+            for display in self.layout_profile.chars(text) {
+                if self.layout_profile.uses_font_metrics(display.ch)
+                    && let Some(ratio) = font.em_advance(display.ch)
+                {
+                    metrics.advances.insert(display.ch, ratio);
+                }
+            }
+        }
+        metrics
+    }
+
+    pub(crate) fn with_layout_profile(profile: crate::text_layout::TextLayoutProfile) -> Self {
+        Self {
+            layout_profile: profile,
+            ..Self::new()
         }
     }
 
@@ -205,6 +348,12 @@ impl FontCache {
         self.load_for_project_named(project_dir, "")
     }
 
+    pub(crate) fn is_current_for_project(&self, project_dir: &Path, name: &str) -> bool {
+        self.font.is_some()
+            && self.project_dir.as_deref() == Some(project_dir)
+            && self.requested_name_spelling == name
+    }
+
     /// Select the effective engine font and load it if necessary.
     ///
     /// Siglus resolves the active face in this order: local SCRIPT override,
@@ -212,30 +361,146 @@ impl FontCache {
     /// original glyph manager when that face changes.  This method mirrors the
     /// same boundary and deliberately does not retain the first face forever.
     pub fn load_for_project_named(&mut self, project_dir: &Path, requested_name: &str) -> bool {
+        if self.is_current_for_project(project_dir, requested_name) {
+            return true;
+        }
+        self.requested_name_spelling.clear();
+        self.requested_name_spelling.push_str(requested_name);
+        if self.project_dir.as_deref() != Some(project_dir) {
+            self.font = None;
+            self.resolved.clear();
+            self.fallback_files = OnceLock::new();
+            self.glyph_fallbacks = Mutex::new(std::collections::HashMap::new());
+            self.project_dir = Some(project_dir.to_path_buf());
+        }
         let normalized = normalize_font_name_for_match(requested_name.trim_start_matches('@'));
         if self.font.is_some() && self.requested_name == normalized {
             return true;
         }
 
-        if let Some((font, path, face)) = self.resolved.get(&normalized) {
+        if let Some((font, path, face, em_ascent_ratio)) = self.resolved.get(&normalized) {
             self.font = Some(font.clone());
             self.loaded_from = path.clone();
             self.loaded_face_index = *face;
+            self.em_ascent_ratio = *em_ascent_ratio;
             self.requested_name = normalized;
             return true;
         }
         let found = self.resolve_for_project_named(project_dir, requested_name, &normalized);
         if found && let Some(font) = &self.font {
+            log::warn!(
+                "[SG_FONT] requested={requested_name:?} source={:?} face={}",
+                self.loaded_from,
+                self.loaded_face_index
+            );
             self.resolved.insert(
                 normalized,
                 (
                     font.clone(),
                     self.loaded_from.clone(),
                     self.loaded_face_index,
+                    self.em_ascent_ratio,
                 ),
             );
         }
         found
+    }
+
+    fn resolved_fonts(&self) -> Option<ResolvedFonts<'_>> {
+        self.font.as_ref().map(|primary| ResolvedFonts {
+            primary,
+            cache: Some(self),
+        })
+    }
+
+    fn fallback_files(&self) -> &[FallbackFontFile] {
+        self.fallback_files.get_or_init(|| {
+            let mut paths = Vec::new();
+            if let Some(project) = &self.project_dir {
+                for dir in project_font_dirs(project) {
+                    let Some(dir) = crate::resource::resolve_game_path(&dir).ok().flatten() else {
+                        continue;
+                    };
+                    let Ok(entries) = crate::resource::fs::read_dir(dir) else {
+                        continue;
+                    };
+                    let mut fonts: Vec<_> = entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| is_supported_font_path(path))
+                        .collect();
+                    fonts.sort_by_key(|path| font_path_priority(path));
+                    paths.extend(fonts);
+                }
+            }
+            paths.extend(platform_font_candidates());
+            let mut seen = HashSet::new();
+            let mut files: Vec<_> = paths
+                .into_iter()
+                .filter(|path| seen.insert(path.clone()))
+                .map(|path| FallbackFontFile {
+                    path,
+                    faces: OnceLock::new(),
+                })
+                .collect();
+            if let Ok(font) = FontRef::try_from_slice(DEFAULT_FONT_BYTES) {
+                files.push(FallbackFontFile {
+                    path: PathBuf::from("embedded:default-font"),
+                    faces: OnceLock::from(vec![FontArc::from(font)]),
+                });
+            }
+            files
+        })
+    }
+
+    fn font_for_char<'a>(&'a self, primary: &'a FontArc, ch: char) -> &'a FontArc {
+        if primary.glyph_id(ch).0 != 0 || ch.is_control() {
+            return primary;
+        }
+        let cached = self
+            .glyph_fallbacks
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&ch).copied());
+        let files = self.fallback_files();
+        let selected = if let Some(cached) = cached {
+            cached
+        } else {
+            let selected = files.iter().enumerate().find_map(|(file_index, file)| {
+                let faces = file.faces.get_or_init(|| {
+                    let Some((data, _)) = font_file_face(&file.path, "") else {
+                        return Vec::new();
+                    };
+                    (0..ttf_parser::fonts_in_collection(data).unwrap_or(1))
+                        .filter_map(|index| {
+                            FontRef::try_from_slice_and_index(data, index)
+                                .ok()
+                                .map(FontArc::from)
+                        })
+                        .collect()
+                });
+                faces
+                    .iter()
+                    .position(|font| font.glyph_id(ch).0 != 0)
+                    .map(|face_index| (file_index, face_index))
+            });
+            if let Ok(mut cache) = self.glyph_fallbacks.lock() {
+                cache.insert(ch, selected);
+                // At most 64 diagnostic lines per game, including unresolved characters.
+                if cache.len() <= 64 {
+                    log::warn!(
+                        "[SG_FONT_FALLBACK] U+{:04X} primary={:?} fallback={:?}",
+                        ch as u32,
+                        self.loaded_from,
+                        selected.map(|(index, face)| (&files[index].path, face))
+                    );
+                }
+            }
+            selected
+        };
+        selected
+            .and_then(|(file, face)| files[file].faces.get().and_then(|faces| faces.get(face)))
+            .unwrap_or(primary)
     }
 
     fn resolve_for_project_named(
@@ -248,6 +513,7 @@ impl FontCache {
         self.font = None;
         self.loaded_from = None;
         self.loaded_face_index = 0;
+        self.em_ascent_ratio = 0.0;
         self.requested_name = normalized.clone();
 
         let dirs = project_font_dirs(project_dir);
@@ -310,14 +576,14 @@ impl FontCache {
         let Some(font_dir) = crate::resource::resolve_game_path(font_dir).ok().flatten() else {
             return false;
         };
-        let Ok(entries) = std::fs::read_dir(&font_dir) else {
+        let Ok(entries) = crate::resource::fs::read_dir(&font_dir) else {
             return false;
         };
         let mut exact_file = Vec::new();
         let mut other = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() || !is_supported_font_path(&path) {
+            if !crate::resource::game_file_exists(&path) || !is_supported_font_path(&path) {
                 continue;
             }
             let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -349,14 +615,14 @@ impl FontCache {
         let Some(font_dir) = crate::resource::resolve_game_path(font_dir).ok().flatten() else {
             return false;
         };
-        let Ok(entries) = std::fs::read_dir(&font_dir) else {
+        let Ok(entries) = crate::resource::fs::read_dir(&font_dir) else {
             return false;
         };
 
         let mut files = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() && is_supported_font_path(&path) {
+            if crate::resource::game_file_exists(&path) && is_supported_font_path(&path) {
                 files.push(path);
             }
         }
@@ -376,6 +642,7 @@ impl FontCache {
                 self.font = Some(FontArc::from(font));
                 self.loaded_from = Some(path.to_path_buf());
                 self.loaded_face_index = face_index;
+                self.em_ascent_ratio = face_em_ascent_ratio(data, face_index);
                 true
             }
             Err(_) => false,
@@ -424,6 +691,7 @@ impl FontCache {
                     embedded_font::EMBEDDED_DEFAULT_FONT_SOURCE.unwrap_or("embedded:default-font");
                 self.loaded_from = Some(PathBuf::from(source));
                 self.loaded_face_index = 0;
+                self.em_ascent_ratio = face_em_ascent_ratio(bytes, 0);
                 true
             }
             Err(_) => false,
@@ -515,7 +783,7 @@ impl FontCache {
             return None;
         }
         let (img, offset_x, offset_y) =
-            render_positioned_glyphs_rgba(self.font.as_ref(), glyphs, min_w, min_h, layer)?;
+            render_positioned_glyphs_rgba(self.resolved_fonts(), glyphs, min_w, min_h, layer)?;
         let image = match target {
             Some(id) => {
                 images.replace_image(&id, img).ok()?;
@@ -584,7 +852,7 @@ impl FontCache {
         max_h: u32,
     ) -> Option<ImageHandle> {
         let img = render_editbox_rgba(
-            self.font.as_ref(),
+            self.resolved_fonts(),
             text,
             cursor_pos,
             selection,
@@ -613,7 +881,7 @@ impl FontCache {
         max_w: u32,
         max_h: u32,
     ) -> Option<RgbaImage> {
-        let Some(font) = self.font.as_ref() else {
+        let Some(font) = self.resolved_fonts() else {
             return render_text_image_basic_rgba(text, font_px as u32, max_w, max_h);
         };
         render_text_ab_glyph_rgba(font, text, font_px, max_w, max_h)
@@ -633,8 +901,8 @@ impl FontCache {
         max_w: u32,
         max_h: u32,
     ) -> (usize, f32) {
-        match self.font.as_ref() {
-            Some(font) => text_line_metrics_ab_glyph(font, text, font_px, max_w, max_h),
+        match self.resolved_fonts() {
+            Some(font) => text_line_metrics_resolved(font, text, font_px, max_w, max_h),
             // The basic fallback renderer breaks on '\n' only; approximate its pitch.
             None => (
                 text.lines().count().max(1),
@@ -718,7 +986,7 @@ impl FontCache {
         vertical: bool,
         layer: Option<TextSpriteLayer>,
     ) -> Option<RgbaImage> {
-        let Some(font) = self.font.as_ref() else {
+        let Some(font) = self.resolved_fonts() else {
             if layer.is_none() || layer == Some(TextSpriteLayer::Body) {
                 return render_text_image_basic_rgba(text, font_px as u32, max_w, max_h);
             }
@@ -747,7 +1015,7 @@ pub fn editbox_cell_width_px(ch: char, font_px: i32) -> i32 {
 
 #[allow(clippy::too_many_arguments)]
 fn render_editbox_rgba(
-    font: Option<&FontArc>,
+    font: Option<ResolvedFonts<'_>>,
     text: &str,
     cursor_pos: usize,
     selection: Option<(usize, usize)>,
@@ -764,28 +1032,26 @@ fn render_editbox_rgba(
         return None;
     }
 
+    let profile = font
+        .and_then(|f| f.cache)
+        .map(|c| c.layout_profile())
+        .unwrap_or_default();
     const PAD_X: i32 = 3;
     let mut rgba = vec![255u8; (max_w * max_h * 4) as usize];
     let font_cell = font_px.round().max(1.0) as i32;
     let (baseline_y, glyph_top, glyph_bottom) = if let Some(font) = font {
-        let scaled = font.as_scaled(PxScale::from(font_px.max(1.0)));
-        let line_h = (scaled.height() + scaled.line_gap()).ceil().max(1.0) as i32;
-        let top = ((max_h as i32 - line_h) / 2).max(0);
-        let baseline = top + scaled.ascent().ceil() as i32;
-        (baseline, top, (top + line_h).min(max_h as i32))
+        // The edit box is one em tall; centre that cell, not the face's larger
+        // hhea line box, so the baseline stays where the original font put it.
+        let top = ((max_h as i32 - font_cell) / 2).max(0);
+        let baseline = top + font.em_ascent(font_px).ceil() as i32;
+        (baseline, top, (top + font_cell).min(max_h as i32))
     } else {
         let glyph_h = (font_cell * 7 / 8).max(7);
         let top = ((max_h as i32 - glyph_h) / 2).max(0);
         (top + glyph_h, top, (top + glyph_h).min(max_h as i32))
     };
 
-    let normalize = |value: usize, source: &str| {
-        let mut value = value.min(source.len());
-        while value > 0 && !source.is_char_boundary(value) {
-            value -= 1;
-        }
-        value
-    };
+    let normalize = |value: usize, source: &str| profile.floor_boundary(source, value);
     let cursor_pos = normalize(cursor_pos, text);
     let selection = selection.map(|(a, b)| {
         let a = normalize(a, text);
@@ -828,15 +1094,20 @@ fn render_editbox_rgba(
         let comp_caret = composition_cursor
             .map(|(_, end)| end)
             .unwrap_or(composition_text.len());
-        for (idx, ch) in composition_text.char_indices() {
+        for display in profile.chars(composition_text) {
+            let idx = display.bytes.start;
+            let ch = display.ch;
             if idx == comp_caret {
                 caret_x = Some(x);
             }
-            let next = idx + ch.len_utf8();
+            let next = display.bytes.end;
             let selected = composition_cursor
                 .map(|(start, end)| start != end && idx < end && next > start)
                 .unwrap_or(false);
-            let cell_w = editbox_cell_width_px(ch, font_cell);
+            let cell_w = font.map_or_else(
+                || profile.cell(ch, font_cell as i64),
+                |font| font.cell(profile, ch, font_cell as i64),
+            ) as i32;
             draw_editbox_cell(
                 &mut rgba,
                 font,
@@ -926,7 +1197,7 @@ fn render_editbox_rgba(
 #[allow(clippy::too_many_arguments)]
 fn draw_editbox_committed_segment(
     rgba: &mut [u8],
-    font: Option<&FontArc>,
+    font: Option<ResolvedFonts<'_>>,
     text: &str,
     range_start: usize,
     range_end: usize,
@@ -942,16 +1213,24 @@ fn draw_editbox_committed_segment(
     max_w: u32,
     max_h: u32,
 ) -> i32 {
-    for (relative, ch) in text[range_start..range_end].char_indices() {
-        let idx = range_start + relative;
+    let profile = font
+        .and_then(|f| f.cache)
+        .map(|c| c.layout_profile())
+        .unwrap_or_default();
+    for display in profile.chars(&text[range_start..range_end]) {
+        let ch = display.ch;
+        let idx = range_start + display.bytes.start;
         if idx == cursor_pos {
             *caret_x = Some(x);
         }
-        let next = idx + ch.len_utf8();
+        let next = range_start + display.bytes.end;
         let selected = selection
             .map(|(start, end)| idx < end && next > start)
             .unwrap_or(false);
-        let cell_w = editbox_cell_width_px(ch, font_cell);
+        let cell_w = font.map_or_else(
+            || profile.cell(ch, font_cell as i64),
+            |font| font.cell(profile, ch, font_cell as i64),
+        ) as i32;
         draw_editbox_cell(
             rgba,
             font,
@@ -976,7 +1255,7 @@ fn draw_editbox_committed_segment(
 #[allow(clippy::too_many_arguments)]
 fn draw_editbox_cell(
     rgba: &mut [u8],
-    font: Option<&FontArc>,
+    font: Option<ResolvedFonts<'_>>,
     ch: char,
     cell_x: i32,
     cell_w: i32,
@@ -1196,7 +1475,7 @@ pub fn render_text_image_basic_rgba(
 }
 
 fn render_positioned_glyphs_rgba(
-    font: Option<&FontArc>,
+    font: Option<ResolvedFonts<'_>>,
     glyphs: &[PositionedTextGlyph],
     min_w: u32,
     min_h: u32,
@@ -1214,8 +1493,7 @@ fn render_positioned_glyphs_rgba(
     if let Some(font) = font {
         for placed in glyphs {
             let size = placed.size.max(1.0);
-            let scaled = font.as_scaled(PxScale::from(size));
-            let baseline = scaled.ascent().ceil().max(1.0) as i32;
+            let baseline = font.em_ascent(size).ceil().max(1.0) as i32;
             let glyph = rasterize_ab_glyph_oriented(font, placed.ch, size, placed.vertical);
             let pad = text_effect_padding(size.round().max(1.0) as i32, placed.style);
             let (origin_x, origin_y) = positioned_glyph_origin(placed, &glyph, baseline);
@@ -1255,8 +1533,7 @@ fn render_positioned_glyphs_rgba(
     if let Some(font) = font {
         for placed in glyphs {
             let size = placed.size.max(1.0);
-            let scaled = font.as_scaled(PxScale::from(size));
-            let baseline = scaled.ascent().ceil().max(1.0) as i32;
+            let baseline = font.em_ascent(size).ceil().max(1.0) as i32;
             let glyph = rasterize_ab_glyph_oriented(font, placed.ch, size, placed.vertical);
             if glyph.width == 0 || glyph.height == 0 {
                 continue;
@@ -1428,7 +1705,7 @@ fn positioned_glyph_origin(
 }
 
 fn rasterize_ab_glyph_oriented(
-    font: &FontArc,
+    font: ResolvedFonts<'_>,
     ch: char,
     font_px: f32,
     vertical: bool,
@@ -1437,7 +1714,7 @@ fn rasterize_ab_glyph_oriented(
         return rasterize_ab_glyph(font, ch, font_px);
     }
 
-    let (vertical_ch, rotate) = vertical_glyph_mapping(font, ch);
+    let (vertical_ch, rotate) = vertical_glyph_mapping(font.for_char(ch), ch);
     let mut glyph = rasterize_ab_glyph(font, vertical_ch, font_px);
     if rotate && glyph.width != 0 && glyph.height != 0 {
         glyph = rotate_raster_glyph_clockwise(glyph);
@@ -1513,13 +1790,11 @@ fn rotate_raster_glyph_clockwise(src: RasterGlyph) -> RasterGlyph {
     }
 }
 
-fn rasterize_ab_glyph(font: &FontArc, ch: char, font_px: f32) -> RasterGlyph {
-    let (face, id) = glyph_face(font, ch);
-    rasterize_glyph(face, id, PxScale::from(font_px.max(1.0)))
-}
-
-fn rasterize_glyph(font: &FontArc, glyph_id: GlyphId, scale: PxScale) -> RasterGlyph {
+fn rasterize_ab_glyph(font: ResolvedFonts<'_>, ch: char, font_px: f32) -> RasterGlyph {
+    let font = font.for_char(ch);
+    let scale = em_px_scale(font, font_px);
     let scaled = font.as_scaled(scale);
+    let glyph_id = scaled.glyph_id(ch);
     let glyph = glyph_id.with_scale_and_position(scale, point(0.0, 0.0));
     let Some(outlined) = scaled.outline_glyph(glyph) else {
         return RasterGlyph {
@@ -1579,7 +1854,7 @@ fn rasterize_glyph(font: &FontArc, glyph_id: GlyphId, scale: PxScale) -> RasterG
 }
 
 fn render_mwnd_text_ab_glyph_rgba(
-    font: &FontArc,
+    font: ResolvedFonts<'_>,
     text: &str,
     font_px: f32,
     max_w: u32,
@@ -1600,7 +1875,7 @@ fn render_mwnd_text_ab_glyph_rgba(
 }
 
 fn render_mwnd_text_ab_glyph_rgba_styled(
-    font: &FontArc,
+    font: ResolvedFonts<'_>,
     text: &str,
     font_px: f32,
     max_w: u32,
@@ -1617,8 +1892,7 @@ fn render_mwnd_text_ab_glyph_rgba_styled(
     let (space_x, space_y) = moji_space.unwrap_or((-1, 10));
     let font_cell = font_px.round().max(1.0) as i32;
     let line_h = (font_cell + space_y as i32).max(font_cell).max(1);
-    let scaled = font.as_scaled(PxScale::from(font_px.max(1.0)));
-    let baseline_y = scaled.ascent().ceil().max(1.0) as i32;
+    let baseline_y = font.em_ascent(font_px).ceil().max(1.0) as i32;
     let effect_pad = text_effect_padding(font_cell, style);
     let render_w = max_w.saturating_add(effect_pad.max(0) as u32 + 2);
     let render_h = max_h.saturating_add(
@@ -1628,10 +1902,30 @@ fn render_mwnd_text_ab_glyph_rgba_styled(
     );
     let mut rgba = vec![0u8; (render_w * render_h * 4) as usize];
 
+    let profile = font.cache.map(|c| c.layout_profile()).unwrap_or_default();
+    let metrics = font.cache.map(|c| c.cell_metrics(text)).unwrap_or_default();
     let placed_chars = if vertical {
-        layout_mwnd_text_vertical(text, font_cell, space_x as i32, line_h, max_w, max_h)
+        layout_mwnd_text_vertical(
+            text,
+            font_cell,
+            space_x as i32,
+            line_h,
+            max_w,
+            max_h,
+            profile,
+            &metrics,
+        )
     } else {
-        layout_mwnd_text(text, font_cell, space_x as i32, line_h, max_w, max_h)
+        layout_mwnd_text(
+            text,
+            font_cell,
+            space_x as i32,
+            line_h,
+            max_w,
+            max_h,
+            profile,
+            &metrics,
+        )
     };
     for placed in placed_chars {
         let glyph = rasterize_ab_glyph_oriented(font, placed.ch, font_px, vertical);
@@ -1727,6 +2021,8 @@ fn layout_mwnd_text(
     line_h: i32,
     max_w: u32,
     max_h: u32,
+    profile: crate::text_layout::TextLayoutProfile,
+    metrics: &crate::text_layout::TextCellMetrics,
 ) -> Vec<MwndPlacedChar> {
     let full_cell_w = font_cell.max(1);
     let half_cell_w = ((font_cell + 1) / 2).max(1);
@@ -1738,7 +2034,8 @@ fn layout_mwnd_text(
     let mut indent_x = 0i32;
     let mut line_head = true;
 
-    for ch in text.chars() {
+    for display in profile.chars(text) {
+        let ch = display.ch;
         match ch {
             '\r' => continue,
             '\n' => {
@@ -1768,14 +2065,21 @@ fn layout_mwnd_text(
             _ => {}
         }
 
-        let cell_w = if is_hankaku(ch) {
+        let cell_w = if profile.uses_font_metrics(ch) {
+            metrics.cell(profile, ch, full_cell_w as i64) as i32
+        } else if profile.columns(ch) == 0 {
+            0
+        } else if profile.columns(ch) == 1 {
             half_cell_w
         } else {
             full_cell_w
         };
-        let check_size = cell_w + space_x;
-        let force_wrap = x > 0 && x + check_size > max_w + full_cell_w;
-        let soft_wrap = x > 0 && x + check_size > max_w && !is_siglus_forbidden_line_head(ch);
+        let check_size = if cell_w == 0 { 0 } else { cell_w + space_x };
+        let force_wrap = display.cluster_start && x > 0 && x + check_size > max_w + full_cell_w;
+        let soft_wrap = display.cluster_start
+            && x > 0
+            && x + check_size > max_w
+            && !is_siglus_forbidden_line_head(ch);
         if force_wrap || soft_wrap {
             x = indent_x;
             y += line_h;
@@ -1796,8 +2100,24 @@ fn layout_mwnd_text(
             }
         }
 
-        out.push(MwndPlacedChar { ch, x, y, cell_w });
-        x += (cell_w + space_x).max(1);
+        let (draw_x, draw_y) = if cell_w == 0 {
+            out.last()
+                .map(|p: &MwndPlacedChar| (p.x, p.y))
+                .unwrap_or((x, y))
+        } else {
+            (x, y)
+        };
+        out.push(MwndPlacedChar {
+            ch,
+            x: draw_x,
+            y: draw_y,
+            cell_w,
+        });
+        x += if cell_w == 0 {
+            0
+        } else {
+            (cell_w + space_x).max(1)
+        };
         line_head = false;
     }
     out
@@ -1810,6 +2130,8 @@ fn layout_mwnd_text_vertical(
     column_w: i32,
     max_w: u32,
     max_h: u32,
+    profile: crate::text_layout::TextLayoutProfile,
+    metrics: &crate::text_layout::TextCellMetrics,
 ) -> Vec<MwndPlacedChar> {
     let full_cell_h = font_cell.max(1);
     let half_cell_h = ((font_cell + 1) / 2).max(1);
@@ -1821,7 +2143,8 @@ fn layout_mwnd_text_vertical(
     let mut x = (max_w - full_cell_h).max(0);
     let mut y = 0i32;
 
-    for ch in text.chars() {
+    for display in profile.chars(text) {
+        let ch = display.ch;
         match ch {
             '\r' => continue,
             '\n' | '\u{0007}' => {
@@ -1839,23 +2162,38 @@ fn layout_mwnd_text_vertical(
             _ => {}
         }
 
-        let cell_h = if is_hankaku(ch) {
+        let cell_h = if profile.uses_font_metrics(ch) {
+            metrics.cell(profile, ch, full_cell_h as i64) as i32
+        } else if profile.columns(ch) == 0 {
+            0
+        } else if profile.columns(ch) == 1 {
             half_cell_h
         } else {
             full_cell_h
         };
-        let advance = (cell_h + space_y).max(1);
-        if y > 0 && y + cell_h > max_h {
+        let advance = if cell_h == 0 {
+            0
+        } else {
+            (cell_h + space_y).max(1)
+        };
+        if display.cluster_start && y > 0 && y + cell_h > max_h {
             x -= column_w.max(1);
             y = 0;
             if x + full_cell_h <= 0 {
                 break;
             }
         }
+        let (draw_x, draw_y) = if cell_h == 0 {
+            out.last()
+                .map(|p: &MwndPlacedChar| (p.x, p.y))
+                .unwrap_or((x, y))
+        } else {
+            (x, y)
+        };
         out.push(MwndPlacedChar {
             ch,
-            x,
-            y,
+            x: draw_x,
+            y: draw_y,
             cell_w: full_cell_h,
         });
         y += advance;
@@ -1971,7 +2309,7 @@ fn text_effect_padding(size: i32, style: TextStyle) -> i32 {
 }
 
 pub fn is_hankaku(ch: char) -> bool {
-    ch.is_ascii() || matches!(ch as u32, 0xFF61..=0xFF9F)
+    crate::text_layout::TextLayoutProfile::Native.columns(ch) == 1
 }
 
 fn draw_glyph_bitmap(
@@ -2078,9 +2416,29 @@ pub fn text_line_metrics_ab_glyph(
     max_w: u32,
     max_h: u32,
 ) -> (usize, f32) {
-    let scaled = font.as_scaled(PxScale::from(font_px.max(1.0)));
-    let ascent = scaled.ascent().max(1.0);
-    let line_height = (scaled.height() + scaled.line_gap()).max(1.0);
+    text_line_metrics_resolved(
+        ResolvedFonts {
+            primary: font,
+            cache: None,
+        },
+        text,
+        font_px,
+        max_w,
+        max_h,
+    )
+}
+
+fn text_line_metrics_resolved(
+    font: ResolvedFonts<'_>,
+    text: &str,
+    font_px: f32,
+    max_w: u32,
+    max_h: u32,
+) -> (usize, f32) {
+    let em_px = font_px.max(1.0);
+    let scaled = font.as_scaled(em_px_scale(&*font, em_px));
+    let ascent = font.em_ascent(em_px).max(1.0);
+    let line_height = (em_px + scaled.line_gap()).max(1.0);
     if text.is_empty() || max_w == 0 || max_h == 0 {
         return (0, line_height);
     }
@@ -2088,7 +2446,13 @@ pub fn text_line_metrics_ab_glyph(
     let mut lines = 1usize;
     let mut x = 0.0f32;
     let mut baseline_y = ascent.max(1.0);
-    for ch in text.chars() {
+    for display in font
+        .cache
+        .map(|c| c.layout_profile())
+        .unwrap_or_default()
+        .chars(text)
+    {
+        let ch = display.ch;
         match ch {
             '\r' => continue,
             '\n' => {
@@ -2107,8 +2471,7 @@ pub fn text_line_metrics_ab_glyph(
             _ => {}
         }
 
-        let (face, id) = glyph_face(font, ch);
-        let advance = face.as_scaled(scaled.scale()).h_advance(id).max(0.0);
+        let advance = font.advance(ch, font_px);
         if x > 0.0 && x + advance > max_w as f32 {
             x = 0.0;
             baseline_y += line_height;
@@ -2123,7 +2486,7 @@ pub fn text_line_metrics_ab_glyph(
 }
 
 fn render_text_ab_glyph_rgba(
-    font: &FontArc,
+    font: ResolvedFonts<'_>,
     text: &str,
     font_px: f32,
     max_w: u32,
@@ -2134,14 +2497,21 @@ fn render_text_ab_glyph_rgba(
     }
     let mut rgba = vec![0u8; (max_w * max_h * 4) as usize];
 
-    let scaled = font.as_scaled(PxScale::from(font_px.max(1.0)));
-    let ascent = scaled.ascent().max(1.0);
-    let line_height = (scaled.height() + scaled.line_gap()).max(1.0);
+    let em_px = font_px.max(1.0);
+    let scaled = font.as_scaled(em_px_scale(&*font, em_px));
+    let ascent = font.em_ascent(em_px).max(1.0);
+    let line_height = (em_px + scaled.line_gap()).max(1.0);
 
     let mut x = 0.0f32;
     let mut baseline_y = ascent.max(1.0);
 
-    for ch in text.chars() {
+    for display in font
+        .cache
+        .map(|c| c.layout_profile())
+        .unwrap_or_default()
+        .chars(text)
+    {
+        let ch = display.ch;
         match ch {
             '\r' => continue,
             '\n' => {
@@ -2159,8 +2529,7 @@ fn render_text_ab_glyph_rgba(
             _ => {}
         }
 
-        let (face, id) = glyph_face(font, ch);
-        let advance = face.as_scaled(scaled.scale()).h_advance(id).max(0.0);
+        let advance = font.advance(ch, font_px);
         if x > 0.0 && x + advance > max_w as f32 {
             x = 0.0;
             baseline_y += line_height;
@@ -2169,7 +2538,7 @@ fn render_text_ab_glyph_rgba(
             }
         }
 
-        let glyph = rasterize_glyph(face, id, scaled.scale());
+        let glyph = rasterize_ab_glyph(font, ch, font_px);
         let gx = x + glyph.xmin as f32;
         let gy = baseline_y + glyph.ymin as f32;
         for gy_i in 0..glyph.height {
@@ -2378,6 +2747,8 @@ fn font_path_priority(path: &Path) -> (u8, u8, String) {
     (family_score, ext_score, name)
 }
 
+// Share the same project-first order for named faces, generic primary fonts,
+// and per-glyph fallback. Some games keep their only font in dat/.
 fn project_font_dirs(project_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![
         project_dir.join("font"),
@@ -2469,6 +2840,12 @@ fn platform_font_candidates_for_name(name: &str) -> Vec<PathBuf> {
 
 fn platform_font_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
+
+    #[cfg(target_os = "android")]
+    {
+        out.push(PathBuf::from("/system/fonts/NotoSansCJK-Regular.ttc"));
+        out.push(PathBuf::from("/system/fonts/NotoSerifCJK-Regular.ttc"));
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -2611,6 +2988,389 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 #[cfg(test)]
+mod unicode_layout_tests {
+    use super::*;
+    use crate::text_layout::TextLayoutProfile;
+
+    #[test]
+    fn unicode_cells_preserve_clusters_and_native_geometry() {
+        let profile = TextLayoutProfile::UnicodeCells;
+        let composed = "éắΩЖ界";
+        let decomposed = "e\u{301}a\u{306}\u{301}ΩЖ界";
+        let layout = |text, profile| {
+            layout_mwnd_text(text, 24, 0, 34, 240, 100, profile, &Default::default())
+        };
+        let a = layout(composed, profile);
+        let b = layout(decomposed, profile);
+        assert_eq!(
+            a.iter().map(|g| (g.ch, g.x)).collect::<Vec<_>>(),
+            b.iter().map(|g| (g.ch, g.x)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            a.iter().map(|g| g.x).collect::<Vec<_>>(),
+            [0, 12, 24, 36, 48]
+        );
+        assert_eq!(
+            layout(composed, TextLayoutProfile::Native)
+                .iter()
+                .map(|g| g.x)
+                .collect::<Vec<_>>(),
+            [0, 24, 48, 72, 96]
+        );
+        let source = profile.chars(decomposed);
+        assert_eq!(source[0].bytes, 0..3);
+        assert_eq!(source[0].utf16, 0..2);
+        assert_eq!(source[1].utf16, 2..5);
+
+        let mut font = FontCache::with_layout_profile(profile);
+        assert!(font.try_load_embedded_default_font());
+        let image = |text| {
+            font.render_mwnd_text_rgba(text, 24.0, 240, 100, Some((0, 10)))
+                .unwrap()
+        };
+        assert_eq!(image(composed).rgba, image(decomposed).rgba);
+
+        // The bundled CJK face has full-cell Greek/Cyrillic glyphs. A Unicode
+        // narrow property must not force their actual ink into half cells.
+        let alphabetic = "ΚαλημέραПривет";
+        let metrics = font.cell_metrics(alphabetic);
+        let placed = layout_mwnd_text(alphabetic, 24, 0, 34, 1000, 100, profile, &metrics);
+        for pair in placed.windows(2) {
+            let left = rasterize_ab_glyph(font.resolved_fonts().unwrap(), pair[0].ch, 24.0);
+            let right = rasterize_ab_glyph(font.resolved_fonts().unwrap(), pair[1].ch, 24.0);
+            assert!(
+                pair[0].x + left.xmin + left.width as i32 <= pair[1].x + right.xmin,
+                "adjacent glyph ink overlaps: {}{}",
+                pair[0].ch,
+                pair[1].ch
+            );
+        }
+
+        let mut edit = crate::runtime::globals::EditBoxState::default();
+        edit.layout_profile = profile;
+        edit.create_like(0, 0, 320, 32, 24, 1280, 720);
+        edit.update_rect(1280, 720);
+        edit.set_text_like("a\u{301}Ж".into());
+        edit.move_cursor_left(false, false);
+        assert_eq!(edit.cursor_pos, "a\u{301}".len());
+        edit.delete_backward(false);
+        assert_eq!(edit.text, "Ж");
+        assert_eq!(edit.cursor_pos, 0);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    struct FontProject(PathBuf);
+
+    impl FontProject {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root =
+                std::env::temp_dir().join(format!("siglus-font-{}-{stamp}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn write(&self, directory: &str, name: &str, bytes: &[u8]) -> PathBuf {
+            let directory = self.0.join(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for FontProject {
+        fn drop(&mut self) {
+            // Remove only the fixture's files and now-empty directories.
+            for directory in ["font", "fonts", "dat", "DaT"] {
+                let directory = self.0.join(directory);
+                if let Ok(entries) = std::fs::read_dir(&directory) {
+                    for entry in entries.flatten() {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+                let _ = std::fs::remove_dir(directory);
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    fn primary_font_bytes() -> Vec<u8> {
+        let full = FontArc::from(FontRef::try_from_slice(DEFAULT_FONT_BYTES).unwrap());
+        assert_ne!(full.glyph_id('中').0, 0);
+        // Reuse the repository font's outlines, with a synthetic cmap exposing
+        // only 'A'. No external or commercial test font is needed.
+        let mut bytes = DEFAULT_FONT_BYTES.to_vec();
+        let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        let record = (0..count)
+            .map(|i| 12 + i * 16)
+            .find(|&at| &bytes[at..at + 4] == b"cmap")
+            .unwrap();
+        let offset =
+            u32::from_be_bytes(bytes[record + 8..record + 12].try_into().unwrap()) as usize;
+        let mut cmap = Vec::new();
+        for value in [0u16, 1, 3, 10] {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&12u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        for value in [28u32, 0, 1, 65, 65, full.glyph_id('A').0 as u32] {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes[offset..offset + cmap.len()].copy_from_slice(&cmap);
+        bytes[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+        bytes
+    }
+
+    fn fixture() -> (FontCache, FontArc) {
+        let full = FontArc::from(FontRef::try_from_slice(DEFAULT_FONT_BYTES).unwrap());
+        let primary = FontArc::try_from_vec(primary_font_bytes()).unwrap();
+        assert_eq!(primary.glyph_id('中').0, 0);
+        let mut cache = FontCache::new();
+        cache.font = Some(primary);
+        cache.fallback_files = OnceLock::from(vec![FallbackFontFile {
+            path: PathBuf::from("test:fallback"),
+            faces: OnceLock::from(vec![full.clone()]),
+        }]);
+        (cache, full)
+    }
+
+    #[test]
+    fn loaded_face_records_its_typographic_ascent() {
+        let mut cache = FontCache::new();
+        assert!(cache.try_load_embedded_default_font());
+        // The bundled face declares 220/256 for both hhea and OS/2.
+        assert!((cache.em_ascent_ratio - 220.0 / 256.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn baseline_uses_the_typographic_ascent_not_the_hhea_line_box() {
+        let (mut cache, _) = fixture();
+        // Noto Sans CJK: hhea/win metrics span 1.448 em (ascender 1.16 em), but
+        // the layout cell is one em, so the baseline belongs at the OS/2
+        // typographic ascender (0.88 em). Using `as_scaled().ascent()` here put
+        // every line 0.28 em too low.
+        cache.em_ascent_ratio = 0.88;
+        let fonts = cache.resolved_fonts().unwrap();
+        assert!((fonts.em_ascent(32.0) - 28.16).abs() < 0.01);
+    }
+
+    #[test]
+    fn unnamed_and_unmatched_faces_use_the_dat_font_as_primary() {
+        let project = FontProject::new();
+        let path = project.write("DaT", "bundled.OTF", DEFAULT_FONT_BYTES);
+        for requested in ["", "siglus-nonexistent-font-family-for-test"] {
+            let mut cache = FontCache::new();
+            assert!(cache.load_for_project_named(&project.0, requested));
+            assert_eq!(
+                std::fs::canonicalize(cache.loaded_from().unwrap()).unwrap(),
+                std::fs::canonicalize(&path).unwrap(),
+                "{requested:?}"
+            );
+            assert_ne!(cache.font.as_ref().unwrap().glyph_id('中').0, 0);
+            assert!(cache.glyph_fallbacks.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn repeated_font_selection_keeps_alias_and_project_invalidation() {
+        let first = FontProject::new();
+        let second = FontProject::new();
+        let first_path = first.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let second_path = second.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        let vertical = format!("@{family}");
+        let mut cache = FontCache::new();
+        for name in [&family, &family, &vertical, &vertical, &family] {
+            assert!(cache.load_for_project_named(&first.0, name));
+            assert_eq!(cache.loaded_from(), Some(first_path.as_path()));
+        }
+        assert!(cache.load_for_project_named(&second.0, &family));
+        assert_eq!(cache.loaded_from(), Some(second_path.as_path()));
+        assert!(cache.load_for_project_named(&first.0, "unavailable-font-family"));
+        assert_eq!(cache.loaded_from(), Some(first_path.as_path()));
+    }
+
+    #[test]
+    fn named_dat_font_matches_family_and_vertical_name_prefix() {
+        let project = FontProject::new();
+        let path = project.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        assert!(!family.is_empty());
+        for requested in [family.clone(), format!("@{family}")] {
+            let mut cache = FontCache::new();
+            assert!(cache.load_for_project_named(&project.0, &requested));
+            assert_eq!(cache.loaded_from(), Some(path.as_path()));
+        }
+    }
+
+    #[test]
+    fn generic_project_font_fallback_preserves_directory_priority() {
+        let project = FontProject::new();
+        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        for directory in ["dat", "fonts", "font"] {
+            let path = project.write(directory, "bundled.ttf", DEFAULT_FONT_BYTES);
+            for requested in ["", "siglus-nonexistent-font-family-for-test", &family] {
+                let mut cache = FontCache::new();
+                assert!(cache.load_for_project_named(&project.0, requested));
+                assert_eq!(cache.loaded_from(), Some(path.as_path()));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_font_files_do_not_hide_valid_dat_fonts() {
+        let project = FontProject::new();
+        project.write("dat", "msgothic.ttf", b"invalid font");
+        project.write("dat", "readme.txt", b"not a font");
+        let path = project.write("dat", "bundled.otf", DEFAULT_FONT_BYTES);
+        let mut cache = FontCache::new();
+        assert!(cache.load_for_project_named(&project.0, ""));
+        assert_eq!(cache.loaded_from(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn dat_glyph_fallback_preserves_primary_and_resets_when_changing_game() {
+        let first = FontProject::new();
+        let primary_path = first.write("font", "primary.ttf", &primary_font_bytes());
+        let fallback_path = first.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let mut cache = FontCache::new();
+        assert!(cache.load_for_project_named(&first.0, ""));
+        assert_eq!(cache.loaded_from(), Some(primary_path.as_path()));
+        assert_eq!(cache.font.as_ref().unwrap().glyph_id('中').0, 0);
+        let fonts = cache.resolved_fonts().unwrap();
+        assert!(std::ptr::eq(fonts.for_char('A'), fonts.primary));
+        assert_ne!(fonts.for_char('中').glyph_id('中').0, 0);
+        let (file_index, _) = cache.glyph_fallbacks.lock().unwrap()[&'中'].unwrap();
+        assert_eq!(cache.fallback_files()[file_index].path, fallback_path);
+        assert_eq!(
+            cache
+                .fallback_files()
+                .iter()
+                .filter(|file| file.path == fallback_path)
+                .count(),
+            1
+        );
+
+        let second = FontProject::new();
+        let second_path = second.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        assert!(cache.load_for_project_named(&second.0, ""));
+        assert_eq!(cache.loaded_from(), Some(second_path.as_path()));
+        assert!(cache.fallback_files.get().is_none());
+        assert!(cache.glyph_fallbacks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn absent_project_fonts_still_use_engine_default() {
+        let project = FontProject::new();
+        for requested in ["", "siglus-nonexistent-font-family-for-test"] {
+            let mut cache = FontCache::new();
+            assert!(cache.load_for_project_named(&project.0, requested));
+            assert!(
+                cache
+                    .loaded_from()
+                    .unwrap()
+                    .ends_with(embedded_font::EMBEDDED_DEFAULT_FONT_SOURCE.unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_preserves_present_glyphs_and_repairs_missing_outlines() {
+        let (cache, full) = fixture();
+        let fonts = cache.resolved_fonts().unwrap();
+        assert!(std::ptr::eq(fonts.for_char('A'), fonts.primary));
+        assert_ne!(fonts.for_char('中').glyph_id('中').0, 0);
+        let expected = ResolvedFonts {
+            primary: &full,
+            cache: None,
+        };
+        for vertical in [false, true] {
+            for ch in ['A', '中'] {
+                let actual = rasterize_ab_glyph_oriented(fonts, ch, 32.0, vertical);
+                let wanted = rasterize_ab_glyph_oriented(expected, ch, 32.0, vertical);
+                assert_eq!(
+                    (actual.width, actual.height, actual.xmin, actual.ymin),
+                    (wanted.width, wanted.height, wanted.xmin, wanted.ymin)
+                );
+                assert_eq!(actual.bitmap, wanted.bitmap);
+            }
+        }
+        assert!(std::ptr::eq(fonts.for_char('\u{10ffff}'), fonts.primary));
+        assert_eq!(
+            cache.glyph_fallbacks.lock().unwrap().get(&'\u{10ffff}'),
+            Some(&None)
+        );
+    }
+
+    #[test]
+    fn mixed_text_uses_the_same_fallback_for_measurement_and_rendering() {
+        let (cache, full) = fixture();
+        let expected = ResolvedFonts {
+            primary: &full,
+            cache: None,
+        };
+        let actual = cache.render_text_rgba("A中A中", 32.0, 55, 160).unwrap();
+        let wanted = render_text_ab_glyph_rgba(expected, "A中A中", 32.0, 55, 160).unwrap();
+        assert_eq!(actual.rgba, wanted.rgba);
+        assert_eq!(
+            cache.text_line_metrics("A中A中", 32.0, 55, 160),
+            text_line_metrics_ab_glyph(&full, "A中A中", 32.0, 55, 160)
+        );
+        let actual = render_editbox_rgba(
+            cache.resolved_fonts(),
+            "A中",
+            0,
+            None,
+            "",
+            None,
+            None,
+            0,
+            false,
+            32.0,
+            160,
+            48,
+        )
+        .unwrap();
+        let wanted = render_editbox_rgba(
+            Some(expected),
+            "A中",
+            0,
+            None,
+            "",
+            None,
+            None,
+            0,
+            false,
+            32.0,
+            160,
+            48,
+        )
+        .unwrap();
+        assert_eq!(actual.rgba, wanted.rgba);
+    }
+
+    #[test]
+    fn changing_game_discards_resolved_faces_and_missing_character_cache() {
+        let (mut cache, _) = fixture();
+        cache.project_dir = Some(PathBuf::from("first-game"));
+        cache.resolved_fonts().unwrap().for_char('中');
+        assert!(!cache.glyph_fallbacks.lock().unwrap().is_empty());
+        cache.load_for_project_named(Path::new("different-game"), "default");
+        assert!(cache.fallback_files.get().is_none());
+        assert!(cache.glyph_fallbacks.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod font_shadow_mode_tests {
     use super::*;
 
@@ -2685,85 +3445,5 @@ mod font_shadow_mode_tests {
         let mut rgba = [255, 220, 192, 255];
         blend_rgba_pixel(&mut rgba, 1, 0, 0, 80, 160, 240, 128);
         assert_eq!(rgba, [167, 190, 216, 255]);
-    }
-}
-
-#[cfg(test)]
-mod bundled_font_tests {
-    use super::*;
-
-    #[test]
-    fn dat_font_is_loaded_for_named_and_primary_fallback_paths() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("siglus-dat-font-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(root.join("dat")).unwrap();
-        let font_path = root.join("dat/bundled.ttf");
-        std::fs::write(&font_path, DEFAULT_FONT_BYTES).unwrap();
-        let named = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
-        for name in [named.as_str(), "", "not-installed-name"] {
-            let mut fonts = FontCache::new();
-            assert!(fonts.load_for_project_named(&root, name));
-            assert_eq!(fonts.loaded_from(), Some(font_path.as_path()));
-            let image = fonts.render_text_rgba("Aa", 24.0, 100, 40).unwrap();
-            assert!(image.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(any(target_os = "windows", target_os = "android"))]
-    #[test]
-    fn missing_cjk_glyphs_render_in_message_layers_and_saved_text() {
-        let mut fonts = FontCache::new();
-        assert!(fonts.try_load_embedded_default_font());
-        let primary = fonts.font.as_ref().unwrap();
-        let fallback = embedded_cjk_fallback().unwrap();
-        let scale = PxScale::from(24.0);
-        let notdef = rasterize_glyph(primary, GlyphId(0), scale);
-        let roman = primary.glyph_id('A');
-        let (selected, id) = glyph_face(primary, 'A');
-        assert!(roman.0 != 0 && std::ptr::eq(selected, primary));
-        assert_eq!(id, roman);
-
-        let mut images = ImageManager::new(PathBuf::new());
-        let mut sprite_bitmaps = HashSet::new();
-        let mut summary_bitmaps = HashSet::new();
-        for ch in ['\u{4eec}', '\u{4e3a}', '\u{8bf4}'] {
-            assert_eq!(primary.glyph_id(ch), GlyphId(0));
-            let (selected, id) = glyph_face(primary, ch);
-            assert!(id.0 != 0 && std::ptr::eq(selected, fallback));
-            let raster = rasterize_ab_glyph(primary, ch, 24.0);
-            assert_ne!(raster.bitmap, notdef.bitmap);
-            assert!(raster.bitmap.iter().any(|&alpha| alpha > 0));
-
-            // The native message window and script text objects (including the
-            // save menu) both create per-character body sprites this way.
-            let sprite = fonts
-                .render_single_glyph_layer_into(
-                    &mut images,
-                    None,
-                    PositionedTextGlyph {
-                        ch,
-                        x: 0,
-                        y: 0,
-                        size: 24.0,
-                        vertical: false,
-                        style: TextStyle::default(),
-                    },
-                    TextSpriteLayer::Body,
-                )
-                .unwrap();
-            let rgba = &images.get(&sprite.image).unwrap().rgba;
-            assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
-            assert!(sprite_bitmaps.insert(rgba.clone()));
-
-            let summary = fonts
-                .render_text_rgba(ch.encode_utf8(&mut [0; 4]), 24.0, 64, 40)
-                .unwrap();
-            assert!(summary.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
-            assert!(summary_bitmaps.insert(summary.rgba));
-        }
     }
 }

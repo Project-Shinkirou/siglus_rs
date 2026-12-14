@@ -222,10 +222,11 @@ impl EmoteCompositor {
         });
         {
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus-emote-object-clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.output.view,
                     depth_slice: None,
+                    view: &target.output.view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -240,7 +241,6 @@ impl EmoteCompositor {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
         }
 
@@ -250,10 +250,11 @@ impl EmoteCompositor {
             };
             if draw.stencil_groups.is_empty() {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    multiview_mask: None,
                     label: Some("siglus-emote-color"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.output.view,
                         depth_slice: None,
+                        view: &target.output.view,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Load,
@@ -263,7 +264,6 @@ impl EmoteCompositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
-                    multiview_mask: None,
                 });
                 pass.set_pipeline(&self.color_pipelines[draw.blend_index]);
                 pass.set_bind_group(0, bind_group, &[]);
@@ -273,10 +273,11 @@ impl EmoteCompositor {
             }
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus-emote-stencil-color"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.output.view,
                     depth_slice: None,
+                    view: &target.output.view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -293,7 +294,6 @@ impl EmoteCompositor {
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             let mut reference = draw.stencil_initial_reference;
             for group in draw.stencil_groups.iter().filter(|group| group.phase == 1) {
@@ -428,8 +428,8 @@ fn schedule_alpha_readback(
             let row_bytes = width.saturating_mul(4);
             let data = match callback_buffer.slice(..).get_mapped_range() {
                 Ok(data) => data,
-                Err(err) => {
-                    log::error!("Emote alpha readback mapping failed: {err}");
+                Err(error) => {
+                    log::error!("Emote alpha mapped range failed: {error}");
                     callback_buffer.unmap();
                     return;
                 }
@@ -713,6 +713,7 @@ fn create_color_pipeline(
         bias: wgpu::DepthBiasState::default(),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        cache: None,
         label: Some("siglus-emote-color-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -731,7 +732,6 @@ fn create_color_pipeline(
             })],
             compilation_options: Default::default(),
         }),
-        cache: None,
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
@@ -761,6 +761,7 @@ fn create_mask_pipeline(
         pass_op,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        cache: None,
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -800,7 +801,6 @@ fn create_mask_pipeline(
             },
             bias: wgpu::DepthBiasState::default(),
         }),
-        cache: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
     })
@@ -932,10 +932,7 @@ mod snapshot_tests {
         );
         queue.submit(Some(encoder.finish()));
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        }).unwrap();
+        device.poll(wgpu::PollType::wait_indefinitely());
         let data = buffer.slice(..).get_mapped_range().unwrap();
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for row in data.chunks(padded as usize).take(height as usize) {

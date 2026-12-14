@@ -77,7 +77,11 @@ pub struct DesktopTwitterWindow {
 }
 
 impl DesktopTwitterWindow {
-    pub fn new(elwt: &dyn ActiveEventLoop, request: TwitterDialogRequest) -> Result<Self> {
+    pub fn new(
+        elwt: &dyn ActiveEventLoop,
+        request: TwitterDialogRequest,
+        instance: wgpu::Instance,
+    ) -> Result<Self> {
         let window = elwt
             .create_window(
                 WindowAttributes::default()
@@ -92,9 +96,13 @@ impl DesktopTwitterWindow {
             LogicalPosition::new(0, 0).into(),
             LogicalSize::new(0, 0).into(),
         );
-        let renderer =
-            pollster::block_on(Renderer::new(window.clone())).context("Twitter renderer init")?;
-        let egui_renderer = EguiRenderer::new(&renderer.device, renderer.config.format, Default::default());
+        let renderer = pollster::block_on(Renderer::new_with_instance(instance, window.clone()))
+            .context("Twitter renderer init")?;
+        let egui_renderer = EguiRenderer::new(
+            &renderer.device,
+            renderer.config.format,
+            egui_wgpu::RendererOptions::default(),
+        );
         let egui_ctx = egui::Context::default();
         configure_egui_default_font(&egui_ctx);
         let preview_image = egui::ColorImage::from_rgba_unmultiplied(
@@ -241,9 +249,9 @@ impl DesktopTwitterWindow {
                     _ => return None,
                 };
                 self.input_events.push(egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
                     unit: egui::MouseWheelUnit::Point,
                     delta,
-                    phase: egui::TouchPhase::Move,
                     modifiers: self.modifiers,
                 });
                 self.window.request_redraw();
@@ -251,9 +259,9 @@ impl DesktopTwitterWindow {
             WindowEvent::Ime(ime) => {
                 let event = match ime {
                     Ime::Enabled => egui::ImeEvent::Enabled,
-                    Ime::Preedit(text, cursor) => egui::ImeEvent::Preedit {
+                    Ime::Preedit(text, _) => egui::ImeEvent::Preedit {
                         text,
-                        active_range_chars: cursor.map(|(start, end)| start..end),
+                        active_range_chars: None,
                     },
                     Ime::Commit(text) => egui::ImeEvent::Commit(text),
                     Ime::Disabled => egui::ImeEvent::Disabled,
@@ -338,13 +346,15 @@ impl DesktopTwitterWindow {
         let logical_w = size.width as f32 / scale.max(1.0);
         let logical_h = size.height as f32 / scale.max(1.0);
         let mut events = std::mem::take(&mut self.input_events);
-        events.push(egui::Event::ModifiersChanged(self.modifiers));
+        events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
+        let modifiers = self.modifiers;
         let raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(logical_w, logical_h),
             )),
             time: Some(self.start_time.elapsed().as_secs_f64()),
+
             events,
             ..Default::default()
         };
@@ -356,12 +366,12 @@ impl DesktopTwitterWindow {
         let authorized = self.authorized;
         let account_label = self.account_label.clone();
         let egui_ctx = self.egui_ctx.clone();
-        let output = egui_ctx.run_ui(raw_input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
+        let output = egui_ctx.run_ui(raw_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("Twitter");
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(account_label.as_str());
+                    ui.label(&account_label);
                     if ui.button("認証").clicked() {
                         action = Some(DesktopTwitterAction::Authorize);
                     }
@@ -414,7 +424,7 @@ impl DesktopTwitterWindow {
                     .collapsible(false)
                     .resizable(true)
                     .default_width(500.0)
-                    .show(ui.ctx(), |ui| {
+                    .show(ctx, |ui| {
                         ui.label("ブラウザで認証後、callback URL または oauth_verifier を貼り付けてください。");
                         ui.add(
                             egui::TextEdit::multiline(&mut self.callback_text)
@@ -449,7 +459,7 @@ impl DesktopTwitterWindow {
                         .collapsible(false)
                         .resizable(false)
                         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                        .show(ui.ctx(), |ui| {
+                        .show(ctx, |ui| {
                             ui.label(self.notice_text.clone());
                             ui.horizontal(|ui| {
                                 if ui.button("OK").clicked() {
@@ -467,7 +477,7 @@ impl DesktopTwitterWindow {
                         .collapsible(false)
                         .resizable(false)
                         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                        .show(ui.ctx(), |ui| {
+                        .show(ctx, |ui| {
                             ui.label(self.notice_text.clone());
                             if ui.button("OK").clicked() {
                                 self.notice = DialogNotice::None;
@@ -479,7 +489,7 @@ impl DesktopTwitterWindow {
                         .collapsible(false)
                         .resizable(false)
                         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                        .show(ui.ctx(), |ui| {
+                        .show(ctx, |ui| {
                             ui.label(self.notice_text.clone());
                             if ui.button("OK").clicked() {
                                 action = Some(DesktopTwitterAction::Close);
@@ -491,10 +501,10 @@ impl DesktopTwitterWindow {
         });
 
         for command in &output.platform_output.commands {
-            if let egui::OutputCommand::CopyText(text) = command
-                && let Err(err) = write_system_clipboard(text)
-            {
-                log::debug!("desktop Twitter clipboard write failed: {err:#}");
+            if let egui::OutputCommand::CopyText(text) = command {
+                if let Err(err) = write_system_clipboard(text) {
+                    log::debug!("desktop Twitter clipboard write failed: {err:#}");
+                }
             }
         }
 
@@ -503,8 +513,8 @@ impl DesktopTwitterWindow {
             pixels_per_point: scale,
         };
         let paint_jobs = self.egui_ctx.tessellate(output.shapes, scale);
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
+        for (id, delta) in &output.textures_delta.set {
+            for delta in delta {
                 self.egui_renderer.update_texture(
                     &self.renderer.device,
                     &self.renderer.queue,
@@ -513,12 +523,7 @@ impl DesktopTwitterWindow {
                 );
             }
         }
-        let surface = self
-            .renderer
-            .surface
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("renderer has no window surface"))?;
-        let frame = match surface.get_current_texture() {
+        let frame = match self.renderer.surface.as_ref().ok_or_else(|| anyhow::anyhow!("missing desktop surface"))?.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -526,10 +531,12 @@ impl DesktopTwitterWindow {
                     .resize(self.renderer.config.width, self.renderer.config.height);
                 return Ok(action);
             }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("Twitter surface validation failed")
+            }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(action);
             }
-            wgpu::CurrentSurfaceTexture::Validation => anyhow::bail!("Twitter surface validation error"),
         };
         let view = frame
             .texture
@@ -549,8 +556,10 @@ impl DesktopTwitterWindow {
         );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus_twitter_egui_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -562,11 +571,9 @@ impl DesktopTwitterWindow {
                         }),
                         store: wgpu::StoreOp::Store,
                     },
-                    depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
-                multiview_mask: None,
                 occlusion_query_set: None,
             });
             self.egui_renderer
@@ -574,7 +581,7 @@ impl DesktopTwitterWindow {
         }
         self.renderer.queue.submit(Some(encoder.finish()));
         self.renderer.queue.present(frame);
-        for id in &output.textures_delta.free {
+        for &id in &output.textures_delta.free {
             self.egui_renderer.free_texture(&id);
         }
         Ok(action)

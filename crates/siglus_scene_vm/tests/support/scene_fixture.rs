@@ -1,4 +1,4 @@
-//! Public generated Siglus project data shared by native and adapter tests.
+//! Public generated Siglus project data shared by native tests.
 //!
 //! Only `siglus_scene_vm` public paths are used, so other crates can include
 //! this file with `#[path]`.

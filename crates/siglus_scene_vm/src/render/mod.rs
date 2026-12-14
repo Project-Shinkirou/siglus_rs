@@ -455,17 +455,45 @@ impl Renderer {
     #[cfg(any(not(target_os = "android"), feature = "android-game-activity"))]
     pub async fn new<W>(window: W) -> Result<Self>
     where
-        W: std::ops::Deref<Target = dyn Window> + Into<wgpu::SurfaceTarget<'static>>,
+        W: std::ops::Deref<Target = dyn Window>
+            + Into<wgpu::SurfaceTarget<'static>>
+            + raw_window_handle::HasDisplayHandle
+            + std::fmt::Debug
+            + Clone
+            + Send
+            + Sync
+            + 'static,
     {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         let backends = wgpu::Backends::GL;
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let backends = wgpu::Backends::all();
 
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = backends;
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+        });
+        Self::new_with_instance(instance, window).await
+    }
 
+    /// Create a renderer for another window using an existing `wgpu::Instance`.
+    ///
+    /// Secondary windows (configuration, message boxes, Twitter, …) must share
+    /// the main window's instance. Creating a second Vulkan instance and then
+    /// destroying it corrupts NVIDIA's Wayland/EGL WSI state, which makes the
+    /// next `vkAcquireNextImageKHR` on the *main* surface jump through a null
+    /// function pointer. The instance is cheap to clone and keeps the Vulkan
+    /// instance alive as long as any window still uses it.
+    pub async fn new_with_instance<W>(instance: wgpu::Instance, window: W) -> Result<Self>
+    where
+        W: std::ops::Deref<Target = dyn Window>
+            + Into<wgpu::SurfaceTarget<'static>>
+            + std::fmt::Debug
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
         let size = window.surface_size();
         let scale_factor = window.scale_factor() as f32;
         let surface = instance.create_surface(window).context("create_surface")?;
@@ -487,9 +515,10 @@ impl Renderer {
         height: u32,
         scale_factor: f32,
     ) -> Result<Self> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::all();
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let surface = instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_display_handle),
@@ -572,6 +601,7 @@ impl Renderer {
     ) -> Result<Self> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
+                apply_limit_buckets: false,
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
@@ -653,6 +683,7 @@ impl Renderer {
             })
             .unwrap_or(wgpu::PresentMode::Fifo);
         let config = wgpu::SurfaceConfiguration {
+            color_space: wgpu::SurfaceColorSpace::Auto,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width,
@@ -661,7 +692,6 @@ impl Renderer {
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let offscreen = if let Some(surface) = surface.as_ref() {
             surface.configure(&device, &config);
@@ -1803,10 +1833,11 @@ impl Renderer {
             });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus-wipe-composite-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
                     depth_slice: None,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -1816,7 +1847,6 @@ impl Renderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             pass.set_viewport(
                 viewport.x as f32,
@@ -1907,10 +1937,11 @@ impl Renderer {
             });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus-page-wipe-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
                     depth_slice: None,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -1927,7 +1958,6 @@ impl Renderer {
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             pass.set_viewport(
                 viewport.x as f32,
@@ -2376,14 +2406,13 @@ impl Renderer {
         buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        }).context("wait for debug texture readback")?;
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("GPU readback completion")?;
         rx.recv()
             .context("wait for debug texture readback")?
             .context("map debug texture readback")?;
-        let data = buffer_slice.get_mapped_range().context("map debug texture buffer")?;
+        let data = buffer_slice.get_mapped_range()?;
         let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
         for y in 0..height as usize {
             let src_offset = y * padded_bytes_per_row as usize;
@@ -2406,6 +2435,22 @@ impl Renderer {
                 }
                 wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
                     dst.copy_from_slice(src);
+                }
+                wgpu::TextureFormat::Rgb10a2Unorm => {
+                    for (src_px, dst_px) in src
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        // R, G, B, A occupy bits 0..10, 10..20, 20..30, 30..32.
+                        // Normalize with rounding so both endpoints stay exact.
+                        let packed = u32::from_le_bytes(*src_px);
+                        dst_px[0] = (((packed & 0x3ff) * 255 + 511) / 1023) as u8;
+                        dst_px[1] = ((((packed >> 10) & 0x3ff) * 255 + 511) / 1023) as u8;
+                        dst_px[2] = ((((packed >> 20) & 0x3ff) * 255 + 511) / 1023) as u8;
+                        dst_px[3] = ((packed >> 30) * 85) as u8;
+                    }
                 }
                 other => {
                     anyhow::bail!("unsupported debug texture readback format: {other:?}");
@@ -2546,6 +2591,7 @@ impl Renderer {
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                cache: None,
                 label: Some(label),
                 layout: Some(&self.pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -2601,7 +2647,6 @@ impl Renderer {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
             });
         self.pipelines.insert(key, pipeline);
     }
@@ -2694,10 +2739,11 @@ impl Renderer {
         let color_view = self.color_target_view(color_target);
         let depth_view = self.depth_target_view(depth_target);
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            multiview_mask: None,
             label: Some("siglus-sprite-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color_view,
                 depth_slice: None,
+                view: color_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: color_load,
@@ -2720,7 +2766,6 @@ impl Renderer {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
-            multiview_mask: None,
         });
         rp.set_vertex_buffer(0, self.vertex_buf.slice(..));
         rp.set_viewport(
@@ -2973,11 +3018,12 @@ impl Renderer {
             ],
         });
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            multiview_mask: None,
             label: Some("siglus-copy-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                depth_slice: None,
                 view: color_view,
                 resolve_target: None,
-                depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
@@ -2986,7 +3032,6 @@ impl Renderer {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
-            multiview_mask: None,
         });
         if let Some(pipeline) = self.pipelines.get(&key) {
             rp.set_pipeline(pipeline);
@@ -3646,14 +3691,18 @@ fn upload_texture_pixels(
     img: &crate::assets::RgbaImage,
 ) {
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture,
-        mip_level: 0,
-        origin: wgpu::Origin3d::ZERO,
-        aspect: wgpu::TextureAspect::All, },
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         &img.rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0,
-        bytes_per_row: Some(4 * img.width),
-        rows_per_image: Some(img.height), },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * img.width),
+            rows_per_image: Some(img.height),
+        },
         wgpu::Extent3d {
             width: img.width,
             height: img.height,
@@ -3784,6 +3833,7 @@ fn create_wipe_pipeline(
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        cache: None,
         label: Some("siglus-wipe-pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -3814,7 +3864,6 @@ fn create_wipe_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
     });
     (layout, pipeline)
 }
@@ -3837,6 +3886,7 @@ fn create_page_wipe_pipeline(
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        cache: None,
         label: Some("siglus-page-wipe-pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -3888,7 +3938,6 @@ fn create_page_wipe_pipeline(
         }),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
     });
     (layout, pipeline)
 }

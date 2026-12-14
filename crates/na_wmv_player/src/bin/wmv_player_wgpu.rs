@@ -26,7 +26,7 @@ mod desktop {
         window::{Window, WindowBuilder},
     };
 
-    use siglus_wmv_decoder::{
+    use wmv_decoder::{
         AsfWmaDecoder, AsfWmv2Decoder, DecodedFrame, VideoTransferMatrix,
         asf::{AsfFile, AudioStreamInfo, VideoStreamInfo},
     };
@@ -805,22 +805,23 @@ mod desktop {
             video_h: u32,
             transfer_matrix: VideoTransferMatrix,
         ) -> anyhow::Result<Self> {
-            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-            descriptor.backends = wgpu::Backends::all();
-            let instance = wgpu::Instance::new(descriptor);
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::all(),
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
 
             let surface_tmp = instance.create_surface(&window)?;
             let surface: wgpu::Surface<'static> = unsafe { std::mem::transmute(surface_tmp) };
 
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
+                    apply_limit_buckets: false,
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: Some(&surface),
                     force_fallback_adapter: false,
-                    ..Default::default()
                 })
                 .await
-                .map_err(|_| anyhow::anyhow!("no suitable GPU adapter"))?;
+                .map_err(|error| anyhow::anyhow!("no suitable GPU adapter: {error}"))?;
 
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
@@ -871,6 +872,7 @@ mod desktop {
 
             let size = window.inner_size();
             let config = wgpu::SurfaceConfiguration {
+                color_space: wgpu::SurfaceColorSpace::Auto,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,
                 width: size.width.max(1),
@@ -878,7 +880,6 @@ mod desktop {
                 present_mode,
                 alpha_mode,
                 view_formats: vec![],
-                color_space: wgpu::SurfaceColorSpace::Auto,
                 desired_maximum_frame_latency: 2,
             };
             surface.configure(&device, &config);
@@ -980,15 +981,17 @@ mod desktop {
                 VideoTransferMatrix::Bt709 => "fs_main_bt709",
             };
             let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                cache: None,
                 label: Some("yuv_pipe"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
+                    compilation_options: Default::default(),
                     module: &shader,
                     entry_point: Some("vs_main"),
                     buffers: &[],
-                    compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
+                    compilation_options: Default::default(),
                     module: &shader,
                     entry_point: Some(fragment_entry),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -996,7 +999,6 @@ mod desktop {
                         blend: Some(wgpu::BlendState::REPLACE),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
@@ -1005,7 +1007,6 @@ mod desktop {
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                cache: None,
                 multiview_mask: None,
             });
 
@@ -1128,14 +1129,18 @@ mod desktop {
 
         fn render(&mut self) -> anyhow::Result<()> {
             let frame = match self.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Success(f)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                     self.surface.configure(&self.device, &self.config);
                     return Ok(());
                 }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
-                wgpu::CurrentSurfaceTexture::Validation => anyhow::bail!("surface validation error"),
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    anyhow::bail!("GPU surface validation failed")
+                }
             };
             let view = frame
                 .texture
@@ -1149,10 +1154,11 @@ mod desktop {
 
             {
                 let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    multiview_mask: None,
                     label: Some("render_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
                         depth_slice: None,
+                        view: &view,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -1162,7 +1168,6 @@ mod desktop {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
-                    multiview_mask: None,
                 });
 
                 if self.has_frame {

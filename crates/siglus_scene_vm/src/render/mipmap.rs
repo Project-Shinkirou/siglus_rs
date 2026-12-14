@@ -32,6 +32,7 @@ impl MipmapGenerator {
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            cache: None,
             label: Some("siglus-mipmap-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -53,7 +54,6 @@ impl MipmapGenerator {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            cache: None,
             multiview_mask: None,
         });
         Self { layout, pipeline }
@@ -71,6 +71,7 @@ impl MipmapGenerator {
         let views: Vec<_> = (0..count)
             .map(|level| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
+                    usage: None,
                     label: Some("siglus-mipmap-level"),
                     base_mip_level: level,
                     mip_level_count: Some(1),
@@ -97,11 +98,12 @@ impl MipmapGenerator {
                 }],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus-mipmap-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
                     view: &views[level],
                     resolve_target: None,
-                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
@@ -110,7 +112,6 @@ impl MipmapGenerator {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &source, &[]);
@@ -166,10 +167,7 @@ mod tests {
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
-        device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        }).unwrap();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let mapped = buffer.slice(..).get_mapped_range().unwrap();
         let result = mapped
@@ -184,21 +182,16 @@ mod tests {
     #[test]
     fn gpu_mips_match_integer_reference_including_odd_sizes_alpha_and_updates() {
         let instance = wgpu::Instance::default();
-        let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
-            Ok(adapter) => adapter,
-            Err(_) => {
-                eprintln!("GPU mipmap comparison skipped: no graphics adapter");
-                return;
-            }
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("GPU mipmap comparison skipped: no graphics adapter");
+            return;
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
-                label: Some("mipmap-test-device"),
-                ..Default::default()
-            },
-        ))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            label: Some("mipmap-test-device"),
+            ..Default::default()
+        }))
         .unwrap();
         let generator = MipmapGenerator::new(&device);
         let mut textures = Vec::new();

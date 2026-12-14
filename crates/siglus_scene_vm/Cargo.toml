@@ -8,6 +8,8 @@ license.workspace = true
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
+nfs = ["dep:game-network", "game-network/nfs", "siglus_assets/nfs"]
+smb = ["dep:game-network", "game-network/smb", "siglus_assets/smb"]
 # Replaces the monotonic clock with one advanced by hand
 # (`platform_time::advance_virtual_clock`), for deterministic replays of the
 # VM (examples/vm_replay.rs). Never enable it in a player.
@@ -19,6 +21,7 @@ android-game-activity = ["winit/android-game-activity"]
 embedded-audio-checks = ["native-audio"]
 
 [dependencies]
+game-network = { path = "../game-network", optional = true, default-features = false }
 rustc-hash = "2"
 anyhow.workspace = true
 clap.workspace = true
@@ -28,6 +31,9 @@ log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
 ab_glyph = "0.2.32"
+unicode-width = "0.1.14"
+unicode-segmentation = "1.13.3"
+unicode-normalization = "0.1"
 ttf-parser = "0.25.1"
 encoding_rs = "0.8"
 sha2 = "=0.10.9"
@@ -58,8 +64,8 @@ kira = { version = "=0.9.6", default-features = false, features = ["mp3", "ogg",
 wgpu.workspace = true
 pollster.workspace = true
 raw-window-handle = "0.6"
-egui = "0.36"
-egui-wgpu = "0.36"
+egui = "=0.36.1"
+egui-wgpu = "=0.36.1"
 
 [target.'cfg(not(any(target_os = "horizon", target_os = "vita", target_os = "android")))'.dependencies]
 winit.workspace = true

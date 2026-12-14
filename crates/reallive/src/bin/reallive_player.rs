@@ -119,18 +119,19 @@ impl PlayerState {
         );
         #[allow(deprecated)]
         window.set_ime_allowed(true);
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::all();
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let surface = instance
             .create_surface(window)
             .context("create GPU surface")?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
+                apply_limit_buckets: false,
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
-                ..Default::default()
             })
             .await
             .context("request GPU adapter")?;
@@ -152,6 +153,7 @@ impl PlayerState {
             .unwrap_or(caps.formats[0]);
         let size = window.surface_size();
         let configuration = wgpu::SurfaceConfiguration {
+            color_space: wgpu::SurfaceColorSpace::Auto,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
@@ -169,7 +171,6 @@ impl PlayerState {
                 .find(|mode| *mode == wgpu::CompositeAlphaMode::Opaque)
                 .unwrap_or(caps.alpha_modes[0]),
             view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &configuration);
@@ -241,6 +242,7 @@ impl PlayerState {
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            cache: None,
             label: Some("reallive-present-pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -259,7 +261,6 @@ impl PlayerState {
                 })],
                 compilation_options: Default::default(),
             }),
-            cache: None,
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
@@ -364,8 +365,10 @@ impl PlayerState {
                 self.surface.configure(&self.device, &self.configuration);
                 return Ok(true);
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(true),
-            wgpu::CurrentSurfaceTexture::Validation => bail!("GPU surface validation error"),
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(true);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => bail!("GPU surface validation failed"),
         };
         let view = output
             .texture
@@ -377,10 +380,11 @@ impl PlayerState {
             });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("reallive-present-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
                     depth_slice: None,
+                    view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -390,7 +394,6 @@ impl PlayerState {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             let (vx, vy, vw, vh) = self.viewport();
             pass.set_pipeline(&self.pipeline);

@@ -10,6 +10,8 @@ use crate::platform_time::Instant;
 use std::cell::{RefCell, RefMut};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
+#[cfg(any(feature = "nfs", feature = "smb"))]
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -212,9 +214,27 @@ pub struct SiglusHost {
     pending_exit: bool,
     last_step: Option<Instant>,
     timeline_reset: bool,
+    #[cfg(any(feature="nfs", feature="smb"))]
+    network_mount:Option<game_network::fs::Mount>,
 }
 
 impl SiglusHost {
+    /// The caller owns bootstrap scheduling and local user data. Network
+    /// archive/audio/movie reads remain random-access and read-only.
+    #[cfg(any(feature="nfs", feature="smb"))]
+    pub fn new_network(config:SiglusHostConfig,renderer:Renderer,url:&str,user_root:&Path)->Result<Self> {
+        Self::new_with_resources(config,renderer, game_network::Directory::connect(url)?,user_root)
+    }
+    /// Use a host's existing read-only capability, without reconnecting.
+    #[cfg(any(feature="nfs",feature="smb"))]
+    pub fn new_with_resources(mut config:SiglusHostConfig,renderer:Renderer, source:game_network::Directory,user_root:&std::path::Path)->anyhow::Result<Self> {
+        let mount=game_network::fs::Mount::from_directory(source,user_root)?;
+        config.project_dir=mount.path().to_owned();
+        let mut host=Self::new_with_renderer_sync(config,renderer)?;
+        host.network_mount=Some(mount);
+        Ok(host)
+    }
+
     pub async fn new_with_renderer(config: SiglusHostConfig, renderer: Renderer) -> Result<Self> {
         Self::new_with_renderer_sync(config, renderer)
     }
@@ -222,6 +242,11 @@ impl SiglusHost {
     /// Synchronous constructor for native hosts which own their event loop and
     /// do not use a desktop async executor (Horizon/libnx in particular).
     pub fn new_with_renderer_sync(config: SiglusHostConfig, renderer: Renderer) -> Result<Self> {
+        #[cfg(any(feature="nfs",feature="smb"))]
+        if game_network::fs::is_remote(config.project_dir.as_path()) {
+            game_network::fs::user_root(config.project_dir.as_path())?.ok_or_else(||anyhow::anyhow!("network runtime requires an explicit local user root"))?;
+        }
+
         switch_startup_marker!(b"siglus_switch: host initial-size begin\n\0");
         let gameexe = match crate::resource::load_selected_gameexe(
             &config.project_dir,
@@ -253,6 +278,8 @@ impl SiglusHost {
         let capture_backend: FrameCaptureBackendRef = renderer.clone();
         vm.ctx.set_frame_capture_backend(Some(capture_backend));
         Ok(Self {
+            #[cfg(any(feature="nfs", feature="smb"))]
+            network_mount:None,
             config,
             boot,
             flow,
@@ -388,10 +415,16 @@ impl SiglusHost {
             #[cfg(target_os = "vita")]
             crate::render::vita_stats::phase(crate::render::vita_stats::PUMP, start);
         }
+        // eng_main.cpp checks game_end_flag before the presentation phase.
+        if self.pending_exit {
+            return Ok(true);
+        }
         self.redraw()?;
         #[cfg(feature = "embedded-audio-checks")]
         self.vm.ctx.audio.check_initialization()?;
-        Ok(self.pending_exit || (self.vm.is_halted() && self.flow.stack.is_empty()))
+        // An idle script/proc stack is not END_GAME. Platform hosts destroy
+        // the session on true, so report only an explicit exit request.
+        Ok(self.pending_exit)
     }
 
     pub fn mouse_move(&mut self, x: f64, y: f64) {
@@ -446,6 +479,27 @@ impl SiglusHost {
         self.script_needs_pump = true;
     }
 
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn controller_key_down(&mut self, key: VmKey) -> bool {
+        if self.native_messagebox_pending() {
+            return true;
+        }
+        let consumed = self.vm.ctx.on_compatibility_key_down(key);
+        self.script_needs_pump = true;
+        consumed
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn controller_cursor(&mut self, visible: bool) {
+        self.vm.ctx.controller_cursor_visible = visible;
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn mouse_position(&self) -> Option<(i32, i32)> {
+        let input = &self.vm.ctx.input;
+        input.has_mouse_position().then_some((input.mouse_x, input.mouse_y))
+    }
+
     pub fn key_down_code(&mut self, code: i32) {
         if let Some(key) = vm_key_from_platform_code(code) {
             self.key_down(key);
@@ -467,11 +521,7 @@ impl SiglusHost {
         if self.native_messagebox_pending() {
             return;
         }
-        if down {
-            self.vm.ctx.script_input.on_joypad_key_down(button);
-        } else {
-            self.vm.ctx.script_input.on_joypad_key_up(button);
-        }
+        self.vm.ctx.on_joypad_button(button, down);
         self.script_needs_pump = true;
     }
 
@@ -1146,13 +1196,17 @@ impl SiglusHost {
     }
 
     fn queue_end_game_proc(&mut self, proc: SyscomPendingProc) {
+        // C++ does not cancel END_GAME when its automatic end-save fails.
+        if let Err(error) = self.vm.save_before_exit() {
+            log::error!("END_GAME end-save failed: {error:#}");
+        }
         self.flow.pending_syscom_proc = None;
+        // C++ pushes DISP, END_GAME, then the optional GAME_END_WIPE.
+        // The end-save capture above must see the scene before it fades out.
+        self.flow.push(ProcType::Disp, 0);
         self.flow.push(ProcType::EndGame, 0);
         if proc.fade_out {
             self.flow.push(ProcType::GameEndWipe, 0);
-            self.flow.push(ProcType::Disp, 0);
-        } else {
-            self.flow.push(ProcType::Disp, 0);
         }
     }
 
@@ -1299,12 +1353,9 @@ impl SiglusHost {
 
         self.vm.begin_script_proc_pump();
 
-        loop {
-            let Some(proc) = self.flow.top().cloned() else {
-                // An empty stack is idle, not suspended: redraw may enqueue a
-                // native return-to-menu after the script has halted.
-                break;
-            };
+        // An empty stack is idle, not suspended: redraw can still queue a
+        // return-to-menu after the script has halted.
+        while let Some(proc) = self.flow.top().cloned() {
             if env_is_set!("SG_PROC_FLOW_TRACE") {
                 eprintln!(
                     "[SG_PROC_FLOW] host pump_vm loop top proc={:?} scene={:?} line={} flow={:?}",
@@ -1618,6 +1669,9 @@ impl SiglusHost {
                     switch_trace_frame
                 ));
             }
+        }
+        if self.pending_exit {
+            return Ok(());
         }
         // eng_frame.cpp applies SCRIPT.SET_VSYNC_WAIT_OFF_FLAG after script
         // processing and before the frame is presented. Keep the VM flag as the

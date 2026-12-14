@@ -109,17 +109,15 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
         .unwrap();
     let window: &'static winit::window::Window = Box::leak(Box::new(window));
 
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::all();
-    let instance = wgpu::Instance::new(descriptor);
-    let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_window(window).unwrap()) }.unwrap();
+    let instance = wgpu::Instance::default();
+    let surface = instance.create_surface(window).unwrap();
 
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
-            ..Default::default()
         })
         .await
         .unwrap();
@@ -139,6 +137,7 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
     let format = caps.formats[0];
 
     let mut config = wgpu::SurfaceConfiguration {
+        color_space: wgpu::SurfaceColorSpace::Auto,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
         width: size.width.max(1),
@@ -146,7 +145,6 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
         present_mode: caps.present_modes[0],
         alpha_mode: caps.alpha_modes[0],
         view_formats: vec![],
-        color_space: wgpu::SurfaceColorSpace::Auto,
         desired_maximum_frame_latency: 2,
     };
     surface.configure(&device, &config);
@@ -225,15 +223,17 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
     });
 
     let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        cache: None,
         label: Some("rp"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
+            compilation_options: Default::default(),
             module: &shader,
             entry_point: Some("vs_main"),
             buffers: &[],
-            compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
+            compilation_options: Default::default(),
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
@@ -241,9 +241,7 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
                 blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: Default::default(),
         }),
-        cache: None,
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
@@ -366,18 +364,18 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
                                 };
 
                                 queue.write_texture(
-                                        wgpu::TexelCopyTextureInfo {
-                                            texture: &texture,
-                                            mip_level: 0,
-                                            origin: wgpu::Origin3d::ZERO,
-                                            aspect: wgpu::TextureAspect::All,
-                                        },
-                                        upload_bytes,
-                                        wgpu::TexelCopyBufferLayout {
-                                            offset: 0,
-                                            bytes_per_row: Some(upload_bpr),
-                                            rows_per_image: Some(tex_h),
-                                        },
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &texture,
+                                        mip_level: 0,
+                                        origin: wgpu::Origin3d::ZERO,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    upload_bytes,
+                                    wgpu::TexelCopyBufferLayout {
+                                        offset: 0,
+                                        bytes_per_row: Some(upload_bpr),
+                                        rows_per_image: Some(tex_h),
+                                    },
                                     wgpu::Extent3d {
                                         width: tex_w,
                                         height: tex_h,
@@ -407,10 +405,11 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
                         {
                             let mut rpass =
                                 encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    multiview_mask: None,
                                     label: None,
                                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                        view: &view,
                                         depth_slice: None,
+                                        view: &view,
                                         resolve_target: None,
                                         ops: wgpu::Operations {
                                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -420,7 +419,6 @@ async fn run(rx: Receiver<MpegRgbaFrame>) {
                                     depth_stencil_attachment: None,
                                     timestamp_writes: None,
                                     occlusion_query_set: None,
-                                    multiview_mask: None,
                                 });
                             rpass.set_pipeline(&render_pipeline);
                             rpass.set_bind_group(0, &bind_group, &[]);

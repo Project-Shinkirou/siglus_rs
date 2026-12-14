@@ -36,7 +36,7 @@ shinki-emu-build = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreK
 
 [package.metadata.shinki]
 upstream = "https://github.com/xmoezzz/siglus_rs"
-upstream_revision = "5f358ef1360b0439e92aed2b749e8f25d8721954"
+upstream_revision = "04deac3433ded8b9847eb930cbdcf8249e2e39b5"
 fork = "https://github.com/Project-Shinkirou/siglus_rs"
 fork_branch = "shinki"
 base_revision = "13b55b47484faf8dfe03deb6ffd56ca0ec4ba3f2"

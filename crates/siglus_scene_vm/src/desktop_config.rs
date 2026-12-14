@@ -54,7 +54,11 @@ pub struct DesktopConfigWindow {
 }
 
 impl DesktopConfigWindow {
-    pub fn new(elwt: &dyn ActiveEventLoop, dialog: ConfigDialog) -> Result<Self> {
+    pub fn new(
+        elwt: &dyn ActiveEventLoop,
+        dialog: ConfigDialog,
+        instance: wgpu::Instance,
+    ) -> Result<Self> {
         let window = elwt
             .create_window(
                 WindowAttributes::default()
@@ -69,9 +73,13 @@ impl DesktopConfigWindow {
             LogicalPosition::new(0, 0).into(),
             LogicalSize::new(0, 0).into(),
         );
-        let renderer =
-            pollster::block_on(Renderer::new(window.clone())).context("config renderer init")?;
-        let egui_renderer = EguiRenderer::new(&renderer.device, renderer.config.format, Default::default());
+        let renderer = pollster::block_on(Renderer::new_with_instance(instance, window.clone()))
+            .context("config renderer init")?;
+        let egui_renderer = EguiRenderer::new(
+            &renderer.device,
+            renderer.config.format,
+            egui_wgpu::RendererOptions::default(),
+        );
         let egui_ctx = egui::Context::default();
         configure_egui_default_font(&egui_ctx);
         egui_ctx.set_visuals(egui::Visuals::light());
@@ -154,9 +162,9 @@ impl DesktopConfigWindow {
                     _ => return None,
                 };
                 self.input_events.push(egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
                     unit: egui::MouseWheelUnit::Point,
                     delta,
-                    phase: egui::TouchPhase::Move,
                     modifiers: self.modifiers,
                 });
                 self.window.request_redraw();
@@ -164,9 +172,9 @@ impl DesktopConfigWindow {
             WindowEvent::Ime(ime) => {
                 let event = match ime {
                     Ime::Enabled => egui::ImeEvent::Enabled,
-                    Ime::Preedit(text, cursor) => egui::ImeEvent::Preedit {
+                    Ime::Preedit(text, _) => egui::ImeEvent::Preedit {
                         text,
-                        active_range_chars: cursor.map(|(start, end)| start..end),
+                        active_range_chars: None,
                     },
                     Ime::Commit(text) => egui::ImeEvent::Commit(text),
                     Ime::Disabled => egui::ImeEvent::Disabled,
@@ -229,21 +237,24 @@ impl DesktopConfigWindow {
         let logical_w = size.width as f32 / scale.max(1.0);
         let logical_h = size.height as f32 / scale.max(1.0);
         let mut events = std::mem::take(&mut self.input_events);
-        events.push(egui::Event::ModifiersChanged(self.modifiers));
+        events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
+        let modifiers = self.modifiers;
         let raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(logical_w, logical_h),
             )),
             time: Some(self.start_time.elapsed().as_secs_f64()),
+
             events,
             ..Default::default()
         };
 
         let before = self.dialog.state.clone();
         let mut close = false;
-        let output = self.egui_ctx.run_ui(raw_input, |ui| {
-            close = self.dialog.show(ui);
+        let egui_ctx = self.egui_ctx.clone();
+        let output = egui_ctx.run_ui(raw_input, |ctx| {
+            close = self.dialog.show(ctx);
         });
         let action = if close {
             Some(DesktopConfigAction::Close)
@@ -257,8 +268,8 @@ impl DesktopConfigWindow {
             pixels_per_point: scale,
         };
         let paint_jobs = self.egui_ctx.tessellate(output.shapes, scale);
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
+        for (id, delta) in &output.textures_delta.set {
+            for delta in delta {
                 self.egui_renderer.update_texture(
                     &self.renderer.device,
                     &self.renderer.queue,
@@ -267,12 +278,7 @@ impl DesktopConfigWindow {
                 );
             }
         }
-        let surface = self
-            .renderer
-            .surface
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("renderer has no window surface"))?;
-        let frame = match surface.get_current_texture() {
+        let frame = match self.renderer.surface.as_ref().ok_or_else(|| anyhow::anyhow!("missing desktop surface"))?.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -280,10 +286,12 @@ impl DesktopConfigWindow {
                     .resize(self.renderer.config.width, self.renderer.config.height);
                 return Ok(action);
             }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("Config surface validation failed")
+            }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(action);
             }
-            wgpu::CurrentSurfaceTexture::Validation => anyhow::bail!("Config surface validation error"),
         };
         let view = frame
             .texture
@@ -303,11 +311,12 @@ impl DesktopConfigWindow {
         );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
                 label: Some("siglus_config_egui_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
                     view: &view,
                     resolve_target: None,
-                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: 0.965,
@@ -321,14 +330,13 @@ impl DesktopConfigWindow {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
             });
             self.egui_renderer
                 .render(&mut pass.forget_lifetime(), &paint_jobs, &screen_desc);
         }
         self.renderer.queue.submit(Some(encoder.finish()));
         self.renderer.queue.present(frame);
-        for id in &output.textures_delta.free {
+        for &id in &output.textures_delta.free {
             self.egui_renderer.free_texture(&id);
         }
         Ok(action)
@@ -500,9 +508,9 @@ impl ConfigDialog {
         }
     }
 
-    fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut close = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Panel::bottom("config_footer").show(ui, |ui| {
+    fn show(&mut self, ctx: &mut egui::Ui) -> bool {
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Panel::bottom("config_footer").show(ctx, |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(self.gameexe.get_unquoted("GAMEVERSION").unwrap_or(""));
@@ -519,7 +527,7 @@ impl ConfigDialog {
             });
             ui.add_space(8.0);
         });
-        egui::Panel::top("config_tabs").show(ui, |ui| {
+        egui::Panel::top("config_tabs").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for &tab in &self.tabs {
@@ -528,7 +536,7 @@ impl ConfigDialog {
             });
             ui.add_space(6.0);
         });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
             ui.spacing_mut().slider_width = 270.0;
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -964,6 +972,63 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires a desktop session and GPU"]
+    fn native_main_surface_survives_config_close() {
+        use winit::application::ApplicationHandler;
+        use winit::event_loop::EventLoop;
+        use winit::platform::wayland::EventLoopBuilderExtWayland;
+
+        struct Probe;
+        impl ApplicationHandler for Probe {
+            fn can_create_surfaces(&mut self, elwt: &dyn ActiveEventLoop) {
+                let ctx = CommandContext::new(
+                    std::env::temp_dir().join("siglus-config-main-surface-test"),
+                );
+                let main_window: Arc<dyn Window> = Arc::from(
+                    elwt.create_window(
+                        WindowAttributes::default()
+                            .with_title("main")
+                            .with_surface_size(LogicalSize::new(1280.0, 720.0)),
+                    )
+                    .unwrap(),
+                );
+                let mut main_renderer =
+                    pollster::block_on(Renderer::new(main_window.clone())).unwrap();
+                main_renderer
+                    .render_frame(
+                        &crate::image_manager::ImageManager::new(std::env::temp_dir()),
+                        &crate::layer::RenderFrame::ordinary(Vec::new()),
+                    )
+                    .unwrap();
+                let dialog = ConfigDialog::new(&ctx);
+                let mut window =
+                    DesktopConfigWindow::new(elwt, dialog, main_renderer.instance.clone())
+                        .unwrap();
+                window.render().unwrap();
+                assert!(matches!(
+                    window.handle_window_event(WindowEvent::CloseRequested),
+                    Some(DesktopConfigAction::Close)
+                ));
+                window.render().unwrap();
+                let _dialog = window.into_dialog();
+                let frame = match main_renderer.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    other => panic!("main surface acquire failed: {other:?}"),
+                };
+                main_renderer.queue.present(frame);
+                elwt.exit();
+            }
+
+            fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+
+        let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        event_loop.run_app(Probe).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a desktop session and GPU"]
     fn native_config_close_releases_window_and_surface() {
         use winit::application::ApplicationHandler;
         use winit::event_loop::EventLoop;
@@ -974,9 +1039,24 @@ mod tests {
             fn can_create_surfaces(&mut self, elwt: &dyn ActiveEventLoop) {
                 let ctx =
                     CommandContext::new(std::env::temp_dir().join("siglus-config-close-test"));
+                let main_window: Arc<dyn Window> = Arc::from(
+                    elwt.create_window(
+                        WindowAttributes::default()
+                            .with_title("main")
+                            .with_surface_size(LogicalSize::new(1280.0, 720.0)),
+                    )
+                    .unwrap(),
+                );
+                let main_renderer =
+                    pollster::block_on(Renderer::new(main_window.clone())).unwrap();
                 let mut dialog = ConfigDialog::new(&ctx);
                 for _ in 0..2 {
-                    let mut window = DesktopConfigWindow::new(elwt, dialog).unwrap();
+                    let mut window = DesktopConfigWindow::new(
+                        elwt,
+                        dialog,
+                        main_renderer.instance.clone(),
+                    )
+                    .unwrap();
                     let weak = Arc::downgrade(&window.window);
                     window.render().unwrap();
                     assert!(matches!(
@@ -1068,9 +1148,11 @@ mod tests {
         let egui = egui::Context::default();
         for tab in Tab::ALL {
             dialog.tab = tab;
-            let _ = egui.run_ui(egui::RawInput::default(), |ui| {
-                dialog.show(ui);
+            let mut output = egui.run_ui(egui::RawInput::default(), |ctx| {
+                dialog.show(ctx);
             });
+            // This layout-only test has no renderer to consume texture updates.
+            output.textures_delta.clear();
         }
     }
 }
