@@ -124,7 +124,12 @@ impl Event {
             Self::Button(button, true) => host.mouse_down(button),
             Self::Button(button, false) => host.mouse_up(button),
             Self::Wheel(delta) => host.mouse_wheel(delta),
-            Self::Window(_) => unreachable!("window is handled by session lifecycle"),
+            Self::Window(window) => {
+                if window.focused == 0 || window.suspended != 0 {
+                    host.vm_mut().ctx.input.clear_all();
+                    host.vm_mut().ctx.script_input.clear_all();
+                }
+            }
         }
     }
 }

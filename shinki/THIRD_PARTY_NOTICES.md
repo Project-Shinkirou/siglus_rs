@@ -18,11 +18,7 @@ distribution of `shinki_emu_siglus_rs.dll`.
 
 - `vendor/eluna_rs`: crates.io `eluna_rs` 0.1.0, MPL-2.0, license text at
   `vendor/eluna_rs/LICENSE-MPL-2.0`.
-- `vendor/kira`: Kira 0.9.6 as a complete submodule, upstream
-  `dfb08d08d065930e9b257203bf11c6d34742f542` with native worker-ownership fix
-  `a299b42690094a71885f6ed97dc504c4038da9a7` from `2018wzh/kira`, dual
-  licensed MIT / Apache-2.0 (`vendor/kira/LICENSE-MIT`,
-  `vendor/kira/LICENSE-APACHE`).
+- [Kira 0.9.6](https://crates.io/crates/kira/0.9.6) from crates.io, MIT or Apache-2.0. License texts are in `shinki/licenses/kira`.
 - CPAL 0.15.3 from crates.io, Apache-2.0.
 
 ## MS PGothic

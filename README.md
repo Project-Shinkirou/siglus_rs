@@ -10,7 +10,7 @@ This project is non-commercial and intended for research purposes.
 
 ## ShinkiEMU core CI
 
-Initialize `vendor/kira` with `git submodule update --init --recursive`. CI runs the fork's locked `shinki-emu-siglus_rs` adapter tests with `dynamic` and reports release builds for Windows, Linux, both macOS and Android architectures, and the three iOS device/simulator targets. Android and iOS tests run on the desktop build host; CI links the target cdylib for Android API 28 or as an unsigned iOS framework input.
+CI runs the fork's locked `shinki-emu-siglus_rs` adapter tests with `dynamic` and reports release builds for Windows, Linux, both macOS and Android architectures, and the three iOS device/simulator targets. Android and iOS tests run on the desktop build host; CI links the target cdylib for Android API 28 or as an unsigned iOS framework input.
 
 All targets retain the original MS PGothic font. Build/test does not stage or upload binaries; see the [font notices](shinki/THIRD_PARTY_NOTICES.md#ms-pgothic) before redistributing an embedded build.
 
@@ -18,14 +18,10 @@ Private Framework staging uses the tracked [release attribution](.shinki/release
 
 ## Native runtime lifetime
 
-The optional `siglus_scene_vm/pausable-clock` feature provides
-`SiglusHost::set_suspended`: native monotonic time and the original Kira mixer
-pause together, without replay-clock ticks or accumulated background time.
+Window events clear held input on focus loss. Audio and the VM follow the upstream clock.
 Window/output sizes remain separate from the native logical stage.
 
-The pinned `vendor/kira` submodule retains Kira 0.9.6 decoding and mixing.
-Its CPAL owner reports startup failures and joins its device worker; explicit
-`DecoderOwner` instances join streaming decoders after the device stops.
+Audio uses crates.io Kira 0.9.6 for playback, mixing and stream decoding.
 Playback-handle drop still permits playback. Movie and pending voice workers
 retain their native decoding paths and are joined by their owning resources;
 bounded movie receivers disconnect before joining a blocked producer.
@@ -36,8 +32,7 @@ Call these APIs from the runtime owner thread, never an audio callback.
 
 An exhausted script proc stack is idle, not a permanent pause. Native redraw
 callbacks may enqueue `ReturnToMenu` after the ending script halts; the next
-pump must consume that proc and restart the configured menu. Real suspension
-continues to use `set_suspended` and the native clock/audio boundary.
+pump must consume that proc and restart the configured menu.
 
 ## ShinkiEMU adapter
 

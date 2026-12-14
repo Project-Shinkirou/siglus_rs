@@ -16,8 +16,7 @@ default = ["native-audio", "android-game-activity"]
 native-audio = ["kira/cpal"]
 # Standalone Android host; embedded hosts choose their own activity backend.
 android-game-activity = ["winit/android-game-activity"]
-# Optional native host suspension; excludes paused wall time without replay ticks.
-pausable-clock = ["native-audio"]
+embedded-audio-checks = ["native-audio"]
 
 [dependencies]
 rustc-hash = "2"
@@ -55,7 +54,7 @@ roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine",
 roukaku-platform-common = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "794891a13f4daae32046871cba5fa4ca3e3b87db" }
 
 [target.'cfg(not(any(target_os = "horizon", target_os = "vita")))'.dependencies]
-kira = { version = "=0.9.6", path = "../../vendor/kira/crates/kira", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
+kira = { version = "=0.9.6", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
 wgpu.workspace = true
 pollster.workspace = true
 raw-window-handle = "0.6"
@@ -70,10 +69,10 @@ ureq = "2.10"
 
 [target.'cfg(target_os = "horizon")'.dependencies]
 getrandom_03 = { package = "getrandom", version = "0.3.4" }
-kira = { version = "=0.9.6", path = "../../vendor/kira/crates/kira", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
+kira = { version = "=0.9.6", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-kira = { version = "=0.9.6", path = "../../vendor/kira/crates/kira", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
+kira = { version = "=0.9.6", default-features = false, features = ["mp3", "ogg", "flac", "wav"] }
 vitasdk-sys = { version = "=0.3.3", default-features = false, features = ["SceGxm_stub", "SceSysmem_stub"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

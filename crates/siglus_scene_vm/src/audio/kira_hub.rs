@@ -1,6 +1,4 @@
 use std::fmt;
-#[cfg(feature = "pausable-clock")]
-use std::sync::{Arc, atomic::AtomicBool};
 
 #[cfg(any(target_os = "horizon", target_os = "vita"))]
 use super::switch_backend::SwitchBackend as PlatformBackend;
@@ -13,7 +11,7 @@ use kira::manager::backend::DefaultBackend as PlatformBackend;
 use kira::manager::{AudioManager, AudioManagerSettings};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 #[cfg(not(target_arch = "wasm32"))]
-use kira::sound::streaming::{DecoderOwner, StreamingSoundData, StreamingSoundHandle};
+use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
 use kira::track::{TrackBuilder, TrackHandle};
 use kira::tween::Tween;
 
@@ -21,8 +19,6 @@ impl AudioHub {
     fn default_volumes() -> Self {
         Self {
             manager: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            decoders: DecoderOwner::new(),
             initialization_error: None,
             bgm: None,
             se: None,
@@ -59,9 +55,6 @@ pub enum TrackKind {
 /// We keep one sub-track per Siglus category (BGM/SE/PCM).
 pub struct AudioHub {
     manager: Option<AudioManager<PlatformBackend>>,
-    // Field order is intentional: device/mixer stops before decoder joins.
-    #[cfg(not(target_arch = "wasm32"))]
-    decoders: DecoderOwner,
     initialization_error: Option<&'static str>,
     bgm: Option<TrackHandle>,
     se: Option<TrackHandle>,
@@ -95,18 +88,6 @@ impl Default for AudioHub {
 }
 
 impl AudioHub {
-    #[cfg(feature = "pausable-clock")]
-    pub fn set_suspended(&mut self, suspended: bool) {
-        if let Some(manager) = self.manager.as_mut() {
-            manager.backend_mut().set_suspended(suspended);
-        }
-    }
-    #[cfg(feature = "pausable-clock")]
-    pub fn suspension_state(&mut self) -> Result<Arc<AtomicBool>> {
-        let manager = self.manager.as_mut().ok_or_else(|| anyhow!("audio disabled"))?;
-        Ok(manager.backend_mut().suspension_state())
-    }
-
     pub fn new() -> Self {
         #[cfg(feature = "native-audio")]
         let manager = if cfg!(feature = "virtual-clock") {
@@ -162,23 +143,18 @@ impl AudioHub {
 
     pub fn check_initialization(&mut self) -> Result<()> {
         if let Some(code) = self.initialization_error { return Err(anyhow!(code)); }
-        #[cfg(feature = "pausable-clock")]
+        #[cfg(all(feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         if let Some(manager) = self.manager.as_mut() { manager.backend_mut().check()?; }
         Ok(())
     }
 
-    /// Stop the native device first, then cancel and join all decoder workers.
     pub fn shutdown(&mut self) -> Result<()> {
-        #[cfg(feature = "pausable-clock")]
-        let device = self.manager.as_mut().map_or(Ok(()), |manager| manager.backend_mut().shutdown().map_err(anyhow::Error::from));
-        #[cfg(not(feature = "pausable-clock"))]
-        let device: Result<()> = Ok(());
+        #[cfg(all(feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        if let Some(mut manager) = self.manager.take() {
+            return manager.backend_mut().shutdown();
+        }
         drop(self.manager.take());
-        #[cfg(not(target_arch = "wasm32"))]
-        let decoders = self.decoders.stop_and_join().map_err(|_| anyhow!("ASTRA_SIGLUS_AUDIO_DECODER_PANIC"));
-        #[cfg(target_arch = "wasm32")]
-        let decoders: Result<()> = Ok(());
-        device.and(decoders)
+        Ok(())
     }
 
     fn track_ref(&self, kind: TrackKind) -> Option<&TrackHandle> {
@@ -305,7 +281,7 @@ impl AudioHub {
             .as_mut()
             .ok_or_else(|| anyhow!("audio disabled"))?;
         manager
-            .play(data.with_decoder_owner(&mut self.decoders))
+            .play(data)
             .map_err(|_| anyhow!("kira: play streaming sound failed"))
     }
 

@@ -51,29 +51,10 @@ impl Backend for DesktopBackend {
     }
 }
 impl DesktopBackend {
-    #[cfg(feature = "pausable-clock")]
-    pub fn set_suspended(&mut self, value: bool) {
-        match self {
-            Self::Native(backend) => backend.set_suspended(value),
-            Self::Null(backend) => {
-                backend.suspended.store(value, Ordering::Release);
-                backend.wake.notify();
-            }
-        }
-    }
-
-    #[cfg(feature = "pausable-clock")]
-    pub fn suspension_state(&self) -> Arc<AtomicBool> {
-        match self {
-            Self::Native(backend) => backend.suspension_state(),
-            Self::Null(backend) => backend.suspended.clone(),
-        }
-    }
-
-    #[cfg(feature = "pausable-clock")]
+    #[cfg(feature = "embedded-audio-checks")]
     pub fn check(&mut self) -> Result<()> {
         match self {
-            Self::Native(backend) => backend.check().map_err(Into::into),
+            Self::Native(_) => Ok(()),
             Self::Null(backend) => {
                 if backend.worker.as_ref().is_some_and(|worker| worker.is_finished()) {
                     backend.shutdown()?;
@@ -84,10 +65,10 @@ impl DesktopBackend {
         }
     }
 
-    #[cfg(feature = "pausable-clock")]
+    #[cfg(feature = "embedded-audio-checks")]
     pub fn shutdown(&mut self) -> Result<()> {
         match self {
-            Self::Native(backend) => backend.shutdown().map_err(Into::into),
+            Self::Native(_) => Ok(()),
             Self::Null(backend) => backend.shutdown(),
         }
     }
@@ -97,7 +78,6 @@ pub struct NullBackend {
     endpoint: Option<(NullAudioDevice, NativeAudioProducer)>,
     worker: Option<JoinHandle<Result<()>>>,
     stop: Arc<AtomicBool>,
-    suspended: Arc<AtomicBool>,
     wake: AudioWakeRegistration,
 }
 impl NullBackend {
@@ -115,7 +95,6 @@ impl NullBackend {
             endpoint: Some(endpoint),
             worker: None,
             stop: Arc::new(AtomicBool::new(false)),
-            suspended: Arc::new(AtomicBool::new(false)),
             wake,
         })
     }
@@ -123,10 +102,8 @@ impl NullBackend {
     fn start(&mut self, renderer: Renderer) -> Result<()> {
         let (device, producer) = self.endpoint.take().ok_or_else(|| anyhow!("headless audio already started"))?;
         let stop = self.stop.clone();
-        let suspended = self.suspended.clone();
-        let wake = self.wake.clone();
         self.worker = Some(thread::Builder::new().name("siglus-headless-mixer".into())
-            .spawn(move || render(renderer, device, producer, stop, suspended, wake))?);
+            .spawn(move || render(renderer, device, producer, stop))?);
         Ok(())
     }
 
@@ -151,29 +128,12 @@ fn render(
     device: NullAudioDevice,
     mut producer: NativeAudioProducer,
     stop: Arc<AtomicBool>,
-    suspended: Arc<AtomicBool>,
-    wake: AudioWakeRegistration,
 ) -> Result<()> {
     let mut samples = vec![0.0; 1024];
     let mut paused = true;
-    let mut primed = false;
-    let mut observed = 0;
     while !stop.load(Ordering::Acquire) {
-        if suspended.load(Ordering::Acquire) {
-            if !paused {
-                device.pause()?;
-                paused = true;
-            }
-            if let Some(next) = wake.wait_timeout(observed, Duration::from_millis(20)) {
-                observed = next;
-            }
-            continue;
-        }
-        // A paused, full queue cannot make capacity until its consumer resumes.
-        resume_primed_output(&device, &mut paused, primed)?;
         producer.wait_for_capacity(samples.len(), &stop)?;
         if stop.load(Ordering::Acquire) { break; }
-        if suspended.load(Ordering::Acquire) { continue; }
         renderer.on_start_processing();
         for frame in samples.chunks_exact_mut(2) {
             let output = renderer.process();
@@ -181,8 +141,7 @@ fn render(
             frame[1] = output.right;
         }
         samples = producer.submit(samples)?;
-        primed = true;
-        resume_primed_output(&device, &mut paused, primed)?;
+        resume_primed_output(&device, &mut paused, true)?;
     }
     Ok(())
 }
@@ -195,7 +154,7 @@ fn resume_primed_output(device: &NullAudioDevice, paused: &mut bool, primed: boo
     Ok(())
 }
 
-#[cfg(all(test, feature = "pausable-clock"))]
+#[cfg(all(test, feature = "embedded-audio-checks"))]
 mod tests {
     use super::*;
     use kira::{Frame, manager::{AudioManager, AudioManagerSettings}, sound::static_sound::StaticSoundData};
@@ -241,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn null_mixer_advances_pauses_resumes_and_joins() {
+    fn null_mixer_advances_and_joins() {
         let mut manager = AudioManager::<DesktopBackend>::new(AudioManagerSettings {
             backend_settings: Settings { native: CpalBackendSettings::default(), null: true },
             ..Default::default()
@@ -254,13 +213,6 @@ mod tests {
         };
         let handle = manager.play(sound).unwrap();
         wait_until(|| handle.position() >= 0.05);
-        manager.backend_mut().set_suspended(true);
-        thread::sleep(Duration::from_millis(60));
-        let paused = handle.position();
-        thread::sleep(Duration::from_millis(60));
-        assert_eq!(handle.position(), paused);
-        manager.backend_mut().set_suspended(false);
-        wait_until(|| handle.position() > paused + 0.02);
         manager.backend_mut().check().unwrap();
         manager.backend_mut().shutdown().unwrap();
         let closed = handle.position();

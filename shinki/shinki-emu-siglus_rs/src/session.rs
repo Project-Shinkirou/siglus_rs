@@ -20,12 +20,8 @@ use std::{
 const INPUT_CAPACITY: usize = 256;
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
 static LIVE: Mutex<Option<(usize, Arc<Session>)>> = Mutex::new(None);
-enum Command {
-    Input(input::Event),
-    Pause(bool),
-}
 struct Mailbox {
-    commands: VecDeque<Command>,
+    commands: VecDeque<input::Event>,
     frame: Option<frames::Published>,
     state: u32,
     failure: Option<Failure>,
@@ -63,21 +59,6 @@ impl Shared {
         m.failure = Some(failure);
         m.state = abi::SESSION_FAILED;
         self.wake.notify_all();
-    }
-    fn enqueue(&self, commands: impl IntoIterator<Item = Command>, count: usize) -> Result<()> {
-        let mut m = self.mailbox.lock().map_err(|_| abi::PANICKED)?;
-        if let Some(failure) = &m.failure {
-            return Err(failure.clone());
-        }
-        if self.cancelled.load(Ordering::Acquire) || m.state == abi::SESSION_FINISHED {
-            return Err(abi::INVALID_STATE.into());
-        }
-        if m.commands.len() + count > INPUT_CAPACITY {
-            return Err(abi::CAPACITY.into());
-        }
-        m.commands.extend(commands);
-        self.wake.notify_one();
-        Ok(())
     }
 }
 impl Drop for Session {
@@ -173,13 +154,12 @@ pub(super) unsafe extern "C" fn open(
         });
         let owner = Arc::clone(&shared);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let window = request.window;
         let worker = thread::Builder::new()
             .name("siglus-native".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&owner, path, options, window, ready_tx)
+                    run(&owner, path, options, ready_tx)
                 }))
                 .unwrap_or_else(|_| {
                     Err(Failure::new(
@@ -254,7 +234,6 @@ fn run(
     shared: &Shared,
     path: PathBuf,
     options: configuration::EmbeddedConfig,
-    window: abi::WindowState,
     ready: mpsc::SyncSender<abi::SurfaceInfo>,
 ) -> Result<()> {
     shared.host_cancel.check(shared.epoch)?;
@@ -285,13 +264,6 @@ fn run(
         context: Arc::clone(&shared.context),
         cancelled: Arc::clone(&shared.cancelled),
         host_cancel: shared.host_cancel,
-        audio_paused: Mutex::new(
-            host.vm_mut()
-                .ctx
-                .audio
-                .suspension_state()
-                .map_err(Failure::native)?,
-        ),
         completion: Mutex::new(None),
     });
     host.vm_mut()
@@ -304,7 +276,6 @@ fn run(
         &mut host,
         &platform,
         &mut readback,
-        window,
         info,
         ready,
     );
@@ -314,7 +285,6 @@ fn run(
     let audio = host.vm_mut().ctx.audio.shutdown().map_err(Failure::native);
     let voice = host.vm_mut().ctx.koe.shutdown().map_err(Failure::native);
     let movie = host.vm_mut().ctx.movie.shutdown().map_err(Failure::native);
-    siglus_scene_vm::platform_time::set_paused(false);
     host.persist_global_if_changed(Some(fingerprint));
     result.and(audio).and(voice).and(movie)
 }
@@ -323,27 +293,16 @@ fn drive(
     host: &mut SiglusHost,
     platform: &platform::Platform,
     readback: &mut frames::Readback,
-    mut window: abi::WindowState,
     info: abi::SurfaceInfo,
     ready: mpsc::SyncSender<abi::SurfaceInfo>,
 ) -> Result<()> {
     let logical = host.logical_size();
     let started = Instant::now();
     let mut deadline = started;
-    let mut explicitly_paused = false;
-    let mut suspended = window.suspended != 0 || window.focused == 0;
-    host.set_suspended(suspended);
-    {
-        shared.mailbox.lock().map_err(|_| abi::PANICKED)?.state = if suspended {
-            abi::SESSION_PAUSED
-        } else {
-            abi::SESSION_RUNNING
-        };
-    }
+    shared.mailbox.lock().map_err(|_| abi::PANICKED)?.state = abi::SESSION_RUNNING;
     shared.host_cancel.check(shared.epoch)?;
     ready.send(info).map_err(Failure::native)?;
     let mut finished = false;
-    let mut first_frame = true;
     loop {
         if shared.cancelled.load(Ordering::Acquire) {
             return Ok(());
@@ -359,25 +318,12 @@ fn drive(
             let Some(command) = command else {
                 break;
             };
-            match command {
-                Command::Pause(paused) => explicitly_paused = paused,
-                Command::Input(input::Event::Window(value)) => window = value,
-                Command::Input(event) => {
-                    if !suspended && !finished {
-                        event.apply(host);
-                    }
-                }
-            }
-            let next = explicitly_paused || window.suspended != 0 || window.focused == 0;
-            if next != suspended {
-                suspended = next;
-                host.set_suspended(next);
-                deadline = Instant::now();
+            if !finished {
+                command.apply(host);
             }
         }
-        if (!suspended || first_frame) && !finished && Instant::now() >= deadline {
+        if !finished && Instant::now() >= deadline {
             finished = host.step(0).map_err(Failure::native)?;
-            first_frame = false;
             if let Some(result) = platform
                 .completion
                 .lock()
@@ -391,12 +337,6 @@ fn drive(
                 let old = shared.context.fetch_add(1, Ordering::AcqRel);
                 shared.platform.cancel(shared.epoch, old);
                 readback.cancel(&mut host.renderer_mut());
-                *platform.audio_paused.lock().map_err(|_| abi::PANICKED)? = host
-                    .vm_mut()
-                    .ctx
-                    .audio
-                    .suspension_state()
-                    .map_err(Failure::native)?;
                 host.vm_mut()
                     .ctx
                     .audio
@@ -421,15 +361,13 @@ fn drive(
         let mut mailbox = shared.mailbox.lock().map_err(|_| abi::PANICKED)?;
         mailbox.state = if finished {
             abi::SESSION_FINISHED
-        } else if suspended {
-            abi::SESSION_PAUSED
         } else {
             abi::SESSION_RUNNING
         };
         if !mailbox.commands.is_empty() {
             continue;
         }
-        let wait = if suspended || finished {
+        let wait = if finished {
             Duration::from_millis(1)
         } else {
             deadline
@@ -460,11 +398,6 @@ pub(super) unsafe extern "C" fn input(
         {
             return Err(abi::INVALID_STATE.into());
         }
-        if mailbox.state == abi::SESSION_PAUSED
-            && events.iter().any(|e| e.kind != abi::INPUT_WINDOW)
-        {
-            return Err(abi::INVALID_STATE.into());
-        }
         let generation = mailbox.frame.as_ref().map_or(0, |f| f.identity.generation);
         let previous = mailbox.commands.len();
         if previous + count > INPUT_CAPACITY {
@@ -472,7 +405,7 @@ pub(super) unsafe extern "C" fn input(
         }
         for event in events {
             match unsafe { input::decode(event, session.shared.epoch, generation) } {
-                Ok(event) => mailbox.commands.push_back(Command::Input(event)),
+                Ok(event) => mailbox.commands.push_back(event),
                 Err(failure) => {
                     mailbox.commands.truncate(previous);
                     return Err(failure);
@@ -485,17 +418,15 @@ pub(super) unsafe extern "C" fn input(
 }
 pub(super) unsafe extern "C" fn control(
     handle: abi::Session,
-    control: u32,
+    _control: u32,
     error: *mut abi::Error,
 ) -> abi::Status {
     boundary(error, || {
         let session = session(handle)?;
-        let paused = match control {
-            abi::CONTROL_PAUSE => true,
-            abi::CONTROL_RESUME => false,
-            _ => return Err(abi::UNSUPPORTED.into()),
-        };
-        session.shared.enqueue([Command::Pause(paused)], 1)
+        if session.shared.mailbox.lock().map_err(|_| abi::PANICKED)?.state == abi::SESSION_FINISHED {
+            return Err(abi::INVALID_STATE.into());
+        }
+        Err(abi::UNSUPPORTED.into())
     })
 }
 pub(super) unsafe extern "C" fn state(

@@ -62,7 +62,6 @@ pub(super) struct Platform {
     pub context: Arc<AtomicU64>,
     pub cancelled: Arc<AtomicBool>,
     pub host_cancel: Cancellation,
-    pub audio_paused: Mutex<Arc<AtomicBool>>,
     pub completion: Mutex<Option<Result<(u64, i64)>>>,
 }
 impl NativeUiBackend for Platform {
@@ -143,9 +142,6 @@ impl Platform {
             minimized: 0,
         };
         let mut error = abi::Error::default();
-        let audio = self.audio_paused.lock().map_err(|_| abi::PANICKED)?;
-        let previously_paused = audio.swap(true, Ordering::AcqRel);
-        let clock_paused = siglus_scene_vm::platform_time::set_paused(true);
         let status = unsafe {
             call(
                 self.service.context as *mut _,
@@ -154,8 +150,6 @@ impl Platform {
                 &mut error,
             )
         };
-        siglus_scene_vm::platform_time::set_paused(clock_paused);
-        audio.store(previously_paused, Ordering::Release);
         if self.cancelled.load(Ordering::Acquire) {
             return Err(abi::CANCELLED.into());
         }
