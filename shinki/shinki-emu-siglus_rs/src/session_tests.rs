@@ -135,6 +135,8 @@ fn open_session(project: &Project, modals: Option<&AtomicU32>) -> abi::Session {
                 is_cancelled: Some(never_cancelled),
             },
         },
+        services: std::ptr::null(),
+        service_count: 0,
         module_owner: std::ptr::null_mut(),
         render_extent: abi::Extent::default(),
     };

@@ -18,7 +18,7 @@ default = []
 dynamic = ["shinki-emu-abi/diagnostic-bridge"]
 
 [dependencies]
-shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "58d00070ebe02030de1cde9e3d91abd696201067" }
+shinki-emu-abi = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "86b061971e5cd4e6a249e9d159ab939128d3d086" }
 siglus_scene_vm = { path = "../../crates/siglus_scene_vm", default-features = false, features = ["native-audio", "embedded-audio-checks"] }
 pollster = "0.3"
 
@@ -32,7 +32,7 @@ siglus_compiler_common = { path = "../../crates/siglus_compiler_common" }
 siglus_key_recovery = { path = "../../crates/siglus_key_recovery" }
 
 [build-dependencies]
-shinki-emu-build = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "58d00070ebe02030de1cde9e3d91abd696201067" }
+shinki-emu-build = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit", rev = "86b061971e5cd4e6a249e9d159ab939128d3d086" }
 
 [package.metadata.shinki]
 upstream = "https://github.com/xmoezzz/siglus_rs"

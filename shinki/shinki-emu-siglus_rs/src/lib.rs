@@ -104,14 +104,11 @@ unsafe extern "C" fn initialize(
 }
 static API: abi::CoreApi = abi::CoreApi {
     header: abi::Header::of::<abi::CoreApi>(),
-    initialize: Some(initialize),
+    layout: shinki_emu_abi::CORE_LAYOUT,
     describe: Some(configuration::describe),
-    probe: Some(configuration::probe),
     open: Some(session::open),
     input: Some(session::input),
-    control: Some(session::control),
     state: Some(session::state),
-    frame: Some(session::frame),
     cancel: Some(session::cancel),
     close: Some(session::close),
     extension: Some(extension),
@@ -121,10 +118,20 @@ unsafe extern "C" fn extension(
     version: u32,
     out: *mut *const std::ffi::c_void,
 ) -> abi::Status {
-    if out.is_null() {
+    if out.is_null() || !out.is_aligned() {
         return abi::INVALID_ARGUMENT;
     }
     unsafe { *out = std::ptr::null() };
+    const STANDARD: shinki_emu_abi::StandardExtensions = shinki_emu_abi::standard_extensions!(
+        Some(initialize),
+        Some(configuration::probe),
+        Some(session::control),
+        Some(session::frame),
+    );
+    if let Some(table) = STANDARD.resolve(unsafe { id.as_slice(128) }.unwrap_or_default(), version) {
+        unsafe { out.write(table) };
+        return shinki_emu_abi::OK;
+    }
     #[cfg(all(feature = "dynamic", target_os = "android"))]
     if version == abi::ANDROID_CONTEXT_VERSION
         && unsafe { id.as_slice(abi::ANDROID_CONTEXT_EXTENSION.len()) }
@@ -133,7 +140,6 @@ unsafe extern "C" fn extension(
         unsafe { *out = (&raw const android_context::API).cast() };
         return abi::OK;
     }
-    let _ = (id, version);
     abi::UNSUPPORTED
 }
 /// Static registration and dynamic export use this exact table.
@@ -172,3 +178,56 @@ mod tests;
 #[cfg(test)]
 #[path = "../../../crates/siglus_scene_vm/tests/support/scene_fixture.rs"]
 mod scene_fixture;
+
+#[test]
+fn negotiate_native_v4() {
+    use shinki_emu_abi as v4;
+    let mut raw = &raw const API;
+    unsafe {
+        assert_eq!(query(3, &mut raw), v4::UNSUPPORTED);
+        assert!(raw.is_null());
+        assert_eq!(query(4, &mut raw), v4::OK);
+        let api = raw.as_ref().unwrap();
+        api.validate().unwrap();
+        assert!(
+            api.table::<v4::DiagnosticsSinkV1>(
+                v4::DIAGNOSTICS_EXTENSION,
+                v4::DiagnosticsSinkV1::HEADER
+            )
+            .unwrap()
+            .unwrap()
+            .initialize
+            .is_some()
+        );
+        assert!(
+            api.table::<v4::ProbeV1>(v4::PROBE_EXTENSION, v4::ProbeV1::HEADER)
+                .unwrap()
+                .unwrap()
+                .probe
+                .is_some()
+        );
+        assert!(
+            api.table::<v4::SessionControlV1>(
+                v4::SESSION_CONTROL_EXTENSION,
+                v4::SessionControlV1::HEADER
+            )
+            .unwrap()
+            .unwrap()
+            .control
+            .is_some()
+        );
+        assert!(
+            api.table::<v4::CpuFrameV1>(v4::CPU_FRAME_EXTENSION, v4::CpuFrameV1::HEADER)
+                .unwrap()
+                .unwrap()
+                .frame
+                .is_some()
+        );
+        let mut table = raw.cast();
+        assert_eq!(
+            api.extension.unwrap()(v4::Bytes::new(v4::CPU_FRAME_EXTENSION), 2, &mut table),
+            v4::UNSUPPORTED
+        );
+        assert!(table.is_null());
+    }
+}

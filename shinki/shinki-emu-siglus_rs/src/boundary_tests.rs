@@ -73,7 +73,7 @@ fn assert_standalone_runtime_matches_the_native_abi() {
         flush: Some(flush),
     };
     assert_eq!(
-        unsafe { api.initialize.unwrap()(&diagnostics, std::ptr::null_mut()) },
+        unsafe { api.table::<abi::DiagnosticsSinkV1>(abi::DIAGNOSTICS_EXTENSION, abi::DiagnosticsSinkV1::HEADER).unwrap().unwrap().initialize.unwrap()(&diagnostics, std::ptr::null_mut()) },
         abi::OK,
     );
     let mut descriptor = std::mem::MaybeUninit::uninit();
