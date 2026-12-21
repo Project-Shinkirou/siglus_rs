@@ -161,7 +161,7 @@ fn descriptor() -> abi::Descriptor {
         family_id: text("siglus"),
         plugin_id: text("siglus_rs"),
         version: text(env!("CARGO_PKG_VERSION")),
-        capabilities: abi::CAP_CPU_SURFACE,
+        behavior: Some(abi::behaviors!(abi::CAP_CPU_SURFACE => 1)),
         formats: FORMATS.0.as_ptr(),
         format_count: 1,
         configuration: FIELDS.0.as_ptr(),

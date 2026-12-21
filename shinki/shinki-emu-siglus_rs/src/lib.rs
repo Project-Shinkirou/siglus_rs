@@ -114,6 +114,14 @@ static API: abi::CoreApi = abi::CoreApi {
     extension: Some(extension),
 };
 unsafe extern "C" fn extension(
+    name: abi::Bytes,
+    version: u32,
+    output: *mut *const std::ffi::c_void,
+) -> abi::Status {
+    unsafe { abi::extensions_v1(resolve_v1, name, version, output) }
+}
+
+unsafe extern "C" fn resolve_v1(
     id: abi::Bytes,
     version: u32,
     out: *mut *const std::ffi::c_void,
