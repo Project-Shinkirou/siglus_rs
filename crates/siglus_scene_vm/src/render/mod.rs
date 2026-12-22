@@ -484,6 +484,7 @@ impl Renderer {
     /// next `vkAcquireNextImageKHR` on the *main* surface jump through a null
     /// function pointer. The instance is cheap to clone and keeps the Vulkan
     /// instance alive as long as any window still uses it.
+    #[cfg(any(not(target_os = "android"), feature = "android-game-activity"))]
     pub async fn new_with_instance<W>(instance: wgpu::Instance, window: W) -> Result<Self>
     where
         W: std::ops::Deref<Target = dyn Window>
