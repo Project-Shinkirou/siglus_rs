@@ -3,8 +3,8 @@
   "release_sequence": 10,
   "upstream_identity": {
     "repo": "https://github.com/xmoezzz/siglus_rs",
-    "ref_kind": "branch",
-    "ref_name": "main",
-    "commit": "04deac3433ded8b9847eb930cbdcf8249e2e39b5"
+    "ref_kind": "tag",
+    "ref_name": "1.1.0",
+    "commit": "a6e6967b4de0113cea8f222901e9e28f3b6b2cb6"
   }
 }
