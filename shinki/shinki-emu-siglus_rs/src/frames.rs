@@ -13,43 +13,13 @@ pub(super) struct Published {
 }
 impl Published {
     pub fn surface(&self, after: abi::FrameIdentity) -> abi::FrameSurface {
-        let same = after == self.identity;
-        let cpu = if same {
-            empty_lease()
-        } else {
-            let owner = Arc::into_raw(Arc::clone(&self.pixels));
-            abi::CpuLease {
-                pixels: abi::Bytes::new(self.pixels.as_slice()),
-                owner: owner.cast_mut().cast(),
-                release: Some(release),
-            }
-        };
-        abi::FrameSurface {
-            state: if same {
-                abi::FRAME_UNCHANGED
-            } else {
-                abi::FRAME_READY
-            },
-            reserved: 0,
-            identity: self.identity,
-            timestamp_ns: self.timestamp,
-            info: self.info,
-            cpu,
-        }
-    }
-}
-unsafe extern "C" fn release(owner: *mut std::ffi::c_void) {
-    // One Arc strong reference per lease, independent of the session/device.
-    unsafe {
-        drop(Arc::from_raw(owner.cast::<Vec<u8>>()));
+        abi::FrameSurface::snapshot(after, self.identity, self.info, self.timestamp, || {
+            Some(abi::CpuLease::share(&self.pixels, Vec::as_slice))
+        })
     }
 }
 pub(super) fn empty_lease() -> abi::CpuLease {
-    abi::CpuLease {
-        pixels: abi::Bytes::EMPTY,
-        owner: std::ptr::null_mut(),
-        release: None,
-    }
+    abi::CpuLease::empty()
 }
 pub(super) struct Readback {
     slots: [Option<Arc<Vec<u8>>>; 3],
@@ -65,6 +35,11 @@ impl Readback {
             deadline: None,
             generation: 0,
         }
+    }
+    fn writable_index(&self) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.as_ref().is_none_or(|p| Arc::strong_count(p) == 1))
     }
     pub fn cancel(&mut self, renderer: &mut Renderer) {
         renderer.cancel_frame_readback();
@@ -95,11 +70,7 @@ impl Readback {
         let index = if let Some(index) = self.reserved {
             index
         } else {
-            let Some(index) = self
-                .slots
-                .iter()
-                .position(|s| s.as_ref().is_none_or(|p| Arc::strong_count(p) == 1))
-            else {
+            let Some(index) = self.writable_index() else {
                 return Ok(None);
             };
             self.reserved = Some(index);
@@ -130,4 +101,39 @@ impl Readback {
             timestamp,
         }))
     }
+}
+
+#[test]
+fn repeat_borrows_do_not_consume_readback_slots() {
+    let mut pool = Readback::new();
+    let mut held = Vec::new();
+    for generation in 1..=3u64 {
+        let slot = pool.writable_index().unwrap();
+        assert_eq!(slot, generation as usize - 1);
+        let pixels = pool.slots[slot].insert(Arc::new(vec![generation as u8; 4]));
+        let frame = Published {
+            pixels: pixels.clone(),
+            identity: abi::FrameIdentity {
+                session_epoch: 9,
+                output_epoch: 1,
+                generation,
+            },
+            info: configuration::surface(1, 1, (1, 1)).ok().unwrap(),
+            timestamp: generation,
+        };
+        assert_eq!(frame.surface(frame.identity).state, abi::FRAME_UNCHANGED);
+        for _ in 0..4 {
+            let raw = frame.surface(Default::default());
+            // SAFETY: the independent lease is immediately transferred to its owner.
+            held.push(unsafe { abi::CpuFrame::adopt(raw, 9) }.unwrap());
+        }
+    }
+    assert!(pool.writable_index().is_none());
+    held.truncate(9);
+    assert!(pool.writable_index().is_none());
+    held.truncate(8);
+    assert_eq!(pool.writable_index(), Some(2));
+    drop(pool);
+    assert_eq!(held[0].identity().generation, 1);
+    drop(held);
 }

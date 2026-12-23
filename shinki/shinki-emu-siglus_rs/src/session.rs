@@ -100,7 +100,7 @@ pub(super) unsafe extern "C" fn open(
         if !request.header.accepts::<abi::OpenRequest>()
             || !request.host.header.accepts::<abi::HostServices>()
             || request.session_epoch == 0
-            || !input::valid_window(request.window)
+            || !request.window.scaled_window_valid()
         {
             return Err(abi::INVALID_ARGUMENT.into());
         }

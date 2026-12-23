@@ -19,14 +19,8 @@ pub(super) enum Event {
     Wheel(i32),
     Window(abi::WindowState),
 }
-pub(super) fn valid_window(window: abi::WindowState) -> bool {
-    window.focused <= 1
-        && window.suspended <= 1
-        && window.scale_factor.is_finite()
-        && window.scale_factor > 0.0
-}
 pub(super) unsafe fn decode(event: &abi::InputEvent, epoch: u64, generation: u64) -> Result<Event> {
-    if event.pressed > 1 || event.repeat > 1 {
+    if !event.key_flags_valid() {
         return Err(abi::INVALID_ARGUMENT.into());
     }
     if matches!(
@@ -41,7 +35,7 @@ pub(super) unsafe fn decode(event: &abi::InputEvent, epoch: u64, generation: u64
     }
     Ok(match event.kind {
         abi::INPUT_WINDOW => {
-            if !valid_window(event.window) {
+            if !event.window.scaled_window_valid() {
                 return Err(abi::INVALID_ARGUMENT.into());
             }
             Event::Window(event.window)
