@@ -89,20 +89,20 @@ fn open_source() -> Option<gilrs::Gilrs> {
 // The launcher pumps every frame and can destroy and recreate its host.
 // Keep the source scoped to its window instead of detaching a reader thread.
 #[derive(Default)]
-pub(crate) struct PollingPads {
+pub struct PollingPads {
     state: Pads,
     source: Option<gilrs::Gilrs>,
 }
 
 impl PollingPads {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             state: Pads::default(),
             source: open_source(),
         }
     }
 
-    pub(crate) fn poll(&mut self, host: &mut crate::host::SiglusHost, active: bool) {
+    pub fn poll(&mut self, host: &mut crate::host::SiglusHost, active: bool) {
         let Some(source) = self.source.as_mut() else {
             return;
         };
