@@ -5931,7 +5931,7 @@ mod mpeg_video_pts_tests {
         let mut player = super::MovieManager::new(std::env::temp_dir());
         let (tx, rx) = mpsc::channel();
         let mut stream = state(VecDeque::from([frame(9, 27_000)]), 300);
-        stream.rx = rx;
+        stream.rx = super::JoinedReceiver::completed(rx);
         player.mpeg2_streams.insert(path.clone(), stream);
         let audio = super::MovieAudio {
             samples: Arc::new(Vec::new()),
@@ -5964,7 +5964,7 @@ mod mpeg_video_pts_tests {
         let mut player = super::MovieManager::new(std::env::temp_dir());
         let (tx, rx) = mpsc::channel();
         let mut stream = state(VecDeque::new(), 0);
-        stream.rx = rx;
+        stream.rx = super::JoinedReceiver::completed(rx);
         stream.decoded_frames = 0;
         stream.last_video_timeline_ms = None;
         player.mpeg2_audio_cache.insert(path.clone(), None);

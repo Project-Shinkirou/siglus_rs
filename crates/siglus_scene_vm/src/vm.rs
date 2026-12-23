@@ -14595,11 +14595,13 @@ mod command_dispatch_tests {
     #[test]
     fn save_summary_survives_deferred_message_savepoint_and_page_clear() {
         use crate::runtime::forms::{stage, syscom};
-        let mut vm = test_vm();
-        vm.ctx.globals.script.async_msg_mode = true;
         let project =
             std::env::temp_dir().join(format!("siglus-save-summary-{}", std::process::id()));
-        vm.ctx.project_dir = project.clone();
+        std::fs::create_dir(&project).unwrap();
+        let chunk = Box::leak(empty_scene_chunk().into_boxed_slice());
+        let stream = SceneStream::new(chunk).expect("empty scene stream");
+        let mut vm = SceneVm::new(stream, CommandContext::new(project.clone()));
+        vm.ctx.globals.script.async_msg_mode = true;
         for (index, text) in ["最初のページ", "次のページ"].iter().enumerate() {
             assert!(stage::cd_text_current_mwnd(&mut vm.ctx, text, index as i64));
             vm.drain_runtime_save_load_requests().unwrap();
