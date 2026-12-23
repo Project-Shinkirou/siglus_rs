@@ -27,6 +27,8 @@ struct Mailbox {
     failure: Option<Failure>,
 }
 struct Shared {
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    initially_active: bool,
     mailbox: Mutex<Mailbox>,
     wake: Condvar,
     cancelled: Arc<AtomicBool>,
@@ -138,6 +140,8 @@ pub(super) unsafe extern "C" fn open(
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| abi::CAPACITY)?;
         let shared = Arc::new(Shared {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            initially_active: request.window.focused != 0 && request.window.suspended == 0,
             mailbox: Mutex::new(Mailbox {
                 commands: VecDeque::with_capacity(INPUT_CAPACITY),
                 frame: None,
@@ -297,6 +301,11 @@ fn drive(
     ready: mpsc::SyncSender<abi::SurfaceInfo>,
 ) -> Result<()> {
     let logical = host.logical_size();
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    let mut pads = (!siglus_scene_vm::audio::headless_backend::requested())
+        .then(siglus_scene_vm::desktop_controller::PollingPads::new);
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    let mut active = shared.initially_active;
     let started = Instant::now();
     let mut deadline = started;
     shared.mailbox.lock().map_err(|_| abi::PANICKED)?.state = abi::SESSION_RUNNING;
@@ -319,10 +328,21 @@ fn drive(
                 break;
             };
             if !finished {
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                if let input::Event::Window(window) = &command {
+                    active = window.focused != 0 && window.suspended == 0;
+                    if !active {
+                        host.vm_mut().ctx.release_controller();
+                    }
+                }
                 command.apply(host);
             }
         }
         if !finished && Instant::now() >= deadline {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            if let Some(pads) = &mut pads {
+                pads.poll(host, active);
+            }
             finished = host.step(0).map_err(Failure::native)?;
             if let Some(result) = platform
                 .completion
