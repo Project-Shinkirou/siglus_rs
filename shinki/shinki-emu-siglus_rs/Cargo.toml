@@ -28,7 +28,7 @@ oboe = { version = "=0.6.1", features = ["shared-stdcxx"] }
 
 [dev-dependencies]
 serde_json = "1"
-siglus_compiler_common = { path = "../../crates/siglus_compiler_common" }
+siglus_assets = { path = "../../crates/siglus_assets", default-features = false }
 siglus_key_recovery = { path = "../../crates/siglus_key_recovery" }
 
 [build-dependencies]
@@ -36,7 +36,7 @@ shinki-emu-build = { git = "https://github.com/Project-Shinkirou/ShinkiEMU-CoreK
 
 [package.metadata.shinki]
 upstream = "https://github.com/xmoezzz/siglus_rs"
-upstream_revision = "a6e6967b4de0113cea8f222901e9e28f3b6b2cb6"
+upstream_revision = "bb2c16f9c497e720d1c35faa9ab18b54237923b7"
 fork = "https://github.com/Project-Shinkirou/siglus_rs"
 fork_branch = "shinki"
 base_revision = "13b55b47484faf8dfe03deb6ffd56ca0ec4ba3f2"

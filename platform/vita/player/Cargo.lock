@@ -750,7 +750,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
 name = "eluna_rs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -2732,13 +2732,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shion-xfile"
-version = "0.1.0"
-dependencies = [
- "flate2",
-]
-
-[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2752,7 +2745,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "siglus_assets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2796,6 +2789,7 @@ dependencies = [
  "eluna_rs",
  "encoding_rs",
  "env_logger",
+ "flate2",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "gilrs",
@@ -2809,7 +2803,6 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 2.1.3",
  "serde_json",
- "shion-xfile",
  "siglus_assets",
  "siglus_key_recovery",
  "siglus_omv_decoder",

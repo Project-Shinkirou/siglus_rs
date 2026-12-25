@@ -2,7 +2,7 @@
 
 ## Sources
 
-- Upstream [1.1.0](https://github.com/xmoezzz/siglus_rs/tree/a6e6967b4de0113cea8f222901e9e28f3b6b2cb6). The adapter runs SiglusHost::step directly. Upstream owns end-game and return-to-menu decisions, text layout, font selection and save slot operations. The embedded host retains the separate save base, timeline reset, modal replies and leased offscreen readback.
+- Upstream [bb2c16f9](https://github.com/xmoezzz/siglus_rs/tree/bb2c16f9c497e720d1c35faa9ab18b54237923b7). The adapter runs SiglusHost::step directly. Upstream owns end-game and return-to-menu decisions, text layout, font selection and save slot operations. The embedded host retains the separate save base, timeline reset, modal replies and leased offscreen readback.
 - Native baseline `13b55b47484faf8dfe03deb6ffd56ca0ec4ba3f2` originated on the `2018wzh/siglus_rs` fork: the native lifecycle and empty proc-stack fixes below, with the commercial hardware acceptance driver removed. The current fork is `Project-Shinkirou/siglus_rs`, branch `shinki`.
 - Kira 0.9.6 and CPAL 0.15.3 use upstream crates.io releases.
 - `shinki/shinki-emu-siglus_rs` uses the ABI v3 types and host-side build helper from `Project-Shinkirou/ShinkiEMU-CoreKit@58d00070ebe02030de1cde9e3d91abd696201067`. License texts and notices are in `shinki/THIRD_PARTY_NOTICES.md`.

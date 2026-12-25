@@ -4,10 +4,12 @@ use std::fmt;
 use super::switch_backend::SwitchBackend as PlatformBackend;
 use anyhow::{Context, Result, anyhow};
 use kira::Volume;
-#[cfg(all(feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(all(not(test), feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 use super::headless_backend::DesktopBackend as PlatformBackend;
-#[cfg(all(not(any(target_os = "horizon", target_os = "vita")), not(all(feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))))]
+#[cfg(all(not(test), not(any(target_os = "horizon", target_os = "vita")), not(all(feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))))]
 use kira::manager::backend::DefaultBackend as PlatformBackend;
+#[cfg(all(test, not(any(target_os = "horizon", target_os = "vita"))))]
+use kira::manager::backend::mock::MockBackend as PlatformBackend;
 use kira::manager::{AudioManager, AudioManagerSettings};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,6 +75,18 @@ pub struct AudioHub {
     mov_master: u8,
 }
 
+// The mock has no device callback. Drain queued stop commands before dropping
+// the manager so the decoder thread releases its stream, just as on a device.
+#[cfg(all(test, not(any(target_os = "horizon", target_os = "vita"))))]
+impl Drop for AudioHub {
+    fn drop(&mut self) {
+        if let Some(manager) = self.manager.as_mut() {
+            manager.backend_mut().on_start_processing();
+            let _ = manager.backend_mut().process();
+        }
+    }
+}
+
 impl fmt::Debug for AudioHub {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AudioHub")
@@ -90,11 +104,17 @@ impl Default for AudioHub {
 impl AudioHub {
     pub fn new() -> Self {
         #[cfg(feature = "native-audio")]
-        let manager = if cfg!(feature = "virtual-clock") {
+        // Replays on the virtual clock run silent: waits on a playing sound
+        // would otherwise end by the device's real playback time.
+        let manager = if cfg!(feature = "virtual-clock")
+            && !cfg!(all(
+                test,
+                not(any(target_os = "horizon", target_os = "vita"))
+            )) {
             Err(anyhow!("virtual clock: audio off"))
         } else {
             AudioManager::<PlatformBackend>::new(AudioManagerSettings::default())
-                .map_err(|error| anyhow!("{error}"))
+                .map_err(|e| anyhow!("{e:?}"))
         };
         #[cfg(feature = "native-audio")]
         match manager {
@@ -143,13 +163,13 @@ impl AudioHub {
 
     pub fn check_initialization(&mut self) -> Result<()> {
         if let Some(code) = self.initialization_error { return Err(anyhow!(code)); }
-        #[cfg(all(feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        #[cfg(all(not(test), feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         if let Some(manager) = self.manager.as_mut() { manager.backend_mut().check()?; }
         Ok(())
     }
 
     pub fn shutdown(&mut self) -> Result<()> {
-        #[cfg(all(feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        #[cfg(all(not(test), feature = "embedded-audio-checks", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         if let Some(mut manager) = self.manager.take() {
             return manager.backend_mut().shutdown();
         }

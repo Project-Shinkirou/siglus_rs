@@ -995,7 +995,7 @@ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
 name = "eluna_rs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -3822,16 +3822,9 @@ dependencies = [
  "serde_json",
  "shinki-emu-abi",
  "shinki-emu-build",
- "siglus_compiler_common",
+ "siglus_assets",
  "siglus_key_recovery",
  "siglus_scene_vm",
-]
-
-[[package]]
-name = "shion-xfile"
-version = "0.1.0"
-dependencies = [
- "flate2",
 ]
 
 [[package]]
@@ -3848,7 +3841,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "siglus_assets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -3857,13 +3850,6 @@ dependencies = [
  "image",
  "lewton",
  "na_mpeg2_decoder",
-]
-
-[[package]]
-name = "siglus_compiler_common"
-version = "0.1.0"
-dependencies = [
- "anyhow",
 ]
 
 [[package]]
@@ -3899,6 +3885,7 @@ dependencies = [
  "eluna_rs",
  "encoding_rs",
  "env_logger",
+ "flate2",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "gilrs",
@@ -3916,7 +3903,6 @@ dependencies = [
  "rustc-hash 2.1.1",
  "serde_json",
  "sha2 0.10.9",
- "shion-xfile",
  "siglus_assets",
  "siglus_key_recovery",
  "siglus_omv_decoder",

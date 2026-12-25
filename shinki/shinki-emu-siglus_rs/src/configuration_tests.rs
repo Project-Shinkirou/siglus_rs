@@ -31,7 +31,7 @@ fn encrypted_pair(key: &[u8; 16], width: usize) -> (Vec<u8>, Vec<u8>) {
     let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut game = vec![0; 8];
     fixture::put(&mut game, 1, 1);
-    game.extend(siglus_compiler_common::lzss_pack(&utf16).iter().enumerate()
+    game.extend(siglus_assets::lzss::lzss_pack(&utf16).iter().enumerate()
         .map(|(i, byte)| byte ^ GAMEEXE_KEY[i % 256] ^ key[i % 16]));
     let scenes: Vec<_> = (0..8)
         .map(|i| {
@@ -55,7 +55,7 @@ fn encrypted_pair(key: &[u8; 16], width: usize) -> (Vec<u8>, Vec<u8>) {
             for word in [7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31] {
                 fixture::put(&mut raw, word, end);
             }
-            let mut packed = siglus_compiler_common::lzss_pack(&raw);
+            let mut packed = siglus_assets::lzss::lzss_pack(&raw);
             for (j, byte) in packed.iter_mut().enumerate() {
                 *byte ^= SCENE_KEY[j % 256] ^ key[j % 16];
             }

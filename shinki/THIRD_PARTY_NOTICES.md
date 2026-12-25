@@ -4,7 +4,7 @@
 
 Unofficial Rust reimplementation of SiglusEngine from
 [`xmoezzz/siglus_rs`](https://github.com/xmoezzz/siglus_rs), upstream revision
-`a6e6967b4de0113cea8f222901e9e28f3b6b2cb6`, as adapted on the `shinki`
+`bb2c16f9c497e720d1c35faa9ab18b54237923b7`, as adapted on the `shinki`
 branch of [`Project-Shinkirou/siglus_rs`](https://github.com/Project-Shinkirou/siglus_rs).
 The native baseline is `13b55b47484faf8dfe03deb6ffd56ca0ec4ba3f2`.
 The covered source, including the
