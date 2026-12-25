@@ -1,6 +1,6 @@
 {
   "adapter_branch": "shinki",
-  "release_sequence": 10,
+  "release_sequence": 11,
   "upstream_identity": {
     "repo": "https://github.com/xmoezzz/siglus_rs",
     "ref_kind": "branch",
