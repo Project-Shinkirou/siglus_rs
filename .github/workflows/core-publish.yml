@@ -16,10 +16,11 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CORE_ATTRIBUTION: .shinki/release-attribution.json
-      CORE_TARGETS: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android"]'
     outputs:
       attribution: ${{ steps.release.outputs.attribution }}
       targets: ${{ steps.release.outputs.targets }}
+      web: ${{ steps.release.outputs.web }}
+      all_targets: ${{ steps.release.outputs.all_targets }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -44,6 +45,12 @@ jobs:
             echo '::error::The tagged commit must track its runtime descriptor'
             exit 1
           fi
+          sequence=$(jq -er '.release_sequence' "$CORE_ATTRIBUTION")
+          [[ "$GITHUB_REF_NAME" == "1.1.0-shinki-$sequence" ]]
+          CORE_TARGETS=$(python3 -c 'import json,runpy; rows=runpy.run_path(".shinki/core-ci.py")["TARGETS"]; print(json.dumps([t for t,m in rows.items() if m == "standalone"]))')
+          web=$(jq -er '.target | select(. == "wasm32-unknown-unknown")' .shinki/web-target.json)
+          all_targets=$(jq -c --arg web "$web" '. + [$web]' <<< "$CORE_TARGETS")
+          printf 'web=%s\nall_targets=%s\n' "$web" "$all_targets" >> "$GITHUB_OUTPUT"
           printf 'attribution=%s\ntargets=%s\n' "$CORE_ATTRIBUTION" "$CORE_TARGETS" >> "$GITHUB_OUTPUT"
 
   stage:
@@ -53,26 +60,33 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.preflight.outputs.targets) }}
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@35f7db403eb294afccc65f199e60c99a5656f984
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@66288dd7093d75e70b40e1a18ab2f7f820bfded9
     with:
-      corekit-rev: 35f7db403eb294afccc65f199e60c99a5656f984
+      corekit-rev: 66288dd7093d75e70b40e1a18ab2f7f820bfded9
       runner: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows-2022' || endsWith(matrix.target, '-apple-darwin') && 'macos-15-intel' || 'ubuntu-24.04' }}
       target: ${{ matrix.target }}
       mode: standalone
+      platform-setup: true
       plugin-id: siglus_rs
       producer: shinki-emu-siglus_rs
       attribution: ${{ needs.preflight.outputs.attribution }}
       upload: true
 
+  web:
+    needs: preflight
+    uses: ./.github/workflows/siglus-web.yml
+    with:
+      target: ${{ needs.preflight.outputs.web }}
+
   publish:
-    needs: [preflight, stage]
+    needs: [preflight, stage, web]
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@35f7db403eb294afccc65f199e60c99a5656f984
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@66288dd7093d75e70b40e1a18ab2f7f820bfded9
     with:
-      corekit-rev: 35f7db403eb294afccc65f199e60c99a5656f984
+      corekit-rev: 66288dd7093d75e70b40e1a18ab2f7f820bfded9
       plugin-id: siglus_rs
-      targets: ${{ needs.preflight.outputs.targets }}
+      targets: ${{ needs.preflight.outputs.all_targets }}
       attribution: ${{ needs.preflight.outputs.attribution }}
       artifact-pattern: standalone-siglus_rs-*

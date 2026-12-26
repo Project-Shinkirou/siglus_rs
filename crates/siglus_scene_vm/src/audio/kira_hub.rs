@@ -7,7 +7,42 @@ use kira::Volume;
 #[cfg(all(not(test), feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 use super::headless_backend::DesktopBackend as PlatformBackend;
 #[cfg(all(not(test), not(any(target_os = "horizon", target_os = "vita")), not(all(feature = "native-audio", any(target_os = "windows", target_os = "macos", target_os = "linux")))))]
+#[cfg(not(all(feature="worker-host", target_arch="wasm32")))]
 use kira::manager::backend::DefaultBackend as PlatformBackend;
+#[cfg(all(not(test),feature="worker-host", target_arch="wasm32"))]
+use worker::WorkerBackend as PlatformBackend;
+
+// Each AudioHub owns its own renderer. A VM reset can create a replacement
+// before dropping the old hub, so a global renderer slot would lose audio.
+#[cfg(all(not(test),feature="worker-host", target_arch="wasm32"))]
+mod worker {
+    use kira::manager::backend::{Backend, Renderer};
+    pub(super) struct WorkerBackend(Option<Renderer>);
+    impl Backend for WorkerBackend {
+        type Settings = ();
+        type Error = &'static str;
+        fn setup(_: ()) -> Result<(Self, u32), Self::Error> {
+            Ok((Self(None), 48000))
+        }
+        fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
+            self.0 = Some(renderer);
+            Ok(())
+        }
+    }
+    impl super::AudioHub {
+        pub fn render_worker_audio(&mut self, out: &mut [f32]) {
+            out.fill(0.);
+            let Some(manager) = self.manager.as_mut() else { return };
+            let Some(renderer) = manager.backend_mut().0.as_mut() else { return };
+            renderer.on_start_processing();
+            for pair in out.chunks_exact_mut(2) {
+                let sample = renderer.process();
+                pair[0] = sample.left.clamp(-1., 1.);
+                pair[1] = sample.right.clamp(-1., 1.);
+            }
+        }
+    }
+}
 #[cfg(all(test, not(any(target_os = "horizon", target_os = "vita"))))]
 use kira::manager::backend::mock::MockBackend as PlatformBackend;
 use kira::manager::{AudioManager, AudioManagerSettings};
@@ -103,7 +138,7 @@ impl Default for AudioHub {
 
 impl AudioHub {
     pub fn new() -> Self {
-        #[cfg(feature = "native-audio")]
+        #[cfg(any(feature = "native-audio", all(feature="worker-host", target_arch="wasm32")))]
         // Replays on the virtual clock run silent: waits on a playing sound
         // would otherwise end by the device's real playback time.
         let manager = if cfg!(feature = "virtual-clock")
@@ -116,7 +151,7 @@ impl AudioHub {
             AudioManager::<PlatformBackend>::new(AudioManagerSettings::default())
                 .map_err(|e| anyhow!("{e:?}"))
         };
-        #[cfg(feature = "native-audio")]
+        #[cfg(any(feature = "native-audio", all(feature="worker-host", target_arch="wasm32")))]
         match manager {
             Ok(mut manager) => {
                 let bgm = manager.add_sub_track(TrackBuilder::default()).ok();
@@ -139,7 +174,7 @@ impl AudioHub {
                 Self::disabled("ASTRA_SIGLUS_NATIVE_AUDIO_INIT")
             }
         }
-        #[cfg(not(feature = "native-audio"))]
+        #[cfg(not(any(feature = "native-audio", all(feature="worker-host", target_arch="wasm32"))))]
         Self::disabled("ASTRA_SIGLUS_AUDIO_BACKEND_REQUIRED")
     }
 

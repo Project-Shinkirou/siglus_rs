@@ -10,6 +10,7 @@ license.workspace = true
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
+worker-host = ["runtime","web-sys/OffscreenCanvas"]
 # The standalone .x viewer only needs the model parser and scene conversion.
 default = ["runtime", "native-audio", "android-game-activity"]
 native-audio = ["runtime", "kira/cpal"]

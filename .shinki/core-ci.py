@@ -191,7 +191,7 @@ def main():
     run("cargo", "test", *flags, "--target", host, env=env)
 
     target_env = env.copy()
-    if android:
+    if android and not target_env.get(f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"):
         setup_android(target, target_env)
     if apple_mobile:
         sdk = "iphoneos" if target == "aarch64-apple-ios" else "iphonesimulator"

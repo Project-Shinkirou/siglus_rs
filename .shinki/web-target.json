@@ -1,0 +1,4 @@
+{
+  "target":"wasm32-unknown-unknown",
+  "descriptor":"crates/shinki-emu-siglus-web/web.json"
+}

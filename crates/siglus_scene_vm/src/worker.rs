@@ -12,7 +12,7 @@ impl<T> JoinedReceiver<T> {
     pub fn new(receiver: Receiver<T>, worker: JoinHandle<()>) -> Self {
         Self { receiver: Some(receiver), worker: Some(worker) }
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(target_arch="wasm32", target_os="unknown")))]
     pub fn completed(receiver: Receiver<T>) -> Self {
         Self { receiver: Some(receiver), worker: None }
     }

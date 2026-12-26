@@ -593,6 +593,18 @@ impl Renderer {
         Ok(())
     }
 
+    /// Worker-hosted canvas without winit or a browser document.
+    #[cfg(all(feature="worker-host", target_arch="wasm32"))]
+    pub async fn new_worker(canvas: web_sys::OffscreenCanvas) -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let (w,h) = (canvas.width(), canvas.height());
+        let surface = instance.create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))?;
+        Self::new_from_instance_surface(instance, Some(surface), w, h, 1.0).await
+    }
+
     async fn new_from_instance_surface(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,

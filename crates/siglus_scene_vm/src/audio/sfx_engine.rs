@@ -1271,13 +1271,22 @@ impl KoeEngine {
         let project_dir = self.inner.project_dir.clone();
         let append_dir = current_append_dir.to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        let decode = move || {
             let result = decode_koe_no_for_project(&project_dir, koe_no)
                 .and_then(|wav| crate::audio::jitan::convert_koe_wav(wav, jitan_rate))
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(result);
-        });
-        self.pending_decode = Some((cache_key, append_dir, crate::worker::JoinedReceiver::new(rx, worker)));
+        };
+        // A browser Worker has no native thread spawner. Keep the original
+        // completion queue so voice start/stop ordering still follows tick().
+        #[cfg(all(target_arch="wasm32",target_os="unknown"))]
+        let task = {
+            decode();
+            crate::worker::JoinedReceiver::completed(rx)
+        };
+        #[cfg(not(all(target_arch="wasm32",target_os="unknown")))]
+        let task = crate::worker::JoinedReceiver::new(rx, std::thread::spawn(decode));
+        self.pending_decode = Some((cache_key, append_dir, task));
         Ok(())
     }
 

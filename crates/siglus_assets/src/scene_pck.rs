@@ -562,6 +562,8 @@ fn read_scene_pck_bytes(path: &Path) -> Result<Vec<u8>> {
 
     #[cfg(not(target_os = "horizon"))]
     {
+        #[cfg(all(target_arch="wasm32",target_os="unknown"))]
+        use game_fs as fs;
         fs::read(path).with_context(|| format!("read {}", path.display()))
     }
 }
@@ -1047,6 +1049,15 @@ impl ScenePck {
     }
 }
 
+// The browser grant already rejects ambiguous names and folds ASCII case.
+#[cfg(all(target_arch="wasm32",target_os="unknown"))]
+fn find_child_case_insensitive(parent: &Path, name: &str, want_dir: bool) -> Result<Option<std::path::PathBuf>> {
+    let path = parent.join(name);
+    let present = if want_dir {game_fs::is_dir(&path)} else {game_fs::is_file(&path)};
+    Ok(present.then_some(path))
+}
+
+#[cfg(not(all(target_arch="wasm32",target_os="unknown")))]
 fn find_child_case_insensitive(
     parent: &Path,
     name: &str,

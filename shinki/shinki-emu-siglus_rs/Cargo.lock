@@ -1283,6 +1283,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_fs"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3846,6 +3854,7 @@ dependencies = [
  "anyhow",
  "encoding_rs",
  "flate2",
+ "game_fs",
  "hex",
  "image",
  "lewton",

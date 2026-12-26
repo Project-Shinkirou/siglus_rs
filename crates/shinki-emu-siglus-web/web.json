@@ -1,0 +1,29 @@
+{
+  "plugin_id": "siglus_rs",
+  "family_id": "siglus",
+  "display_name": "Siglus",
+  "version": "1.1.0-web.1",
+  "abi_layout": "53484b4900040002",
+  "target": "wasm32-unknown-unknown",
+  "crate": "shinki-emu-siglus-web",
+  "license": "MPL-2.0",
+  "licenses": [
+    "LICENSE-MPL-2.0",
+    "shinki/THIRD_PARTY_NOTICES.md",
+    "shinki/MODIFICATIONS.md",
+    "shinki/licenses/kira/LICENSE-MIT",
+    "shinki/licenses/kira/LICENSE-APACHE",
+    "vendor/eluna_rs/LICENSE-MPL-2.0",
+    "crates/na_mpeg2_decoder/LICENSE-LGPL-2.1",
+    "crates/na_mpeg2_decoder/NOTICE.md",
+    "crates/na_wmv_player/LICENSE-LGPL-2.1",
+    "crates/na_wmv_player/NOTICE.md",
+    "crates/theora-rs/COPYING",
+    "crates/theora-rs/NOTICE.md",
+    "crates/siglus_scene_vm/assets/font-fallback/OFL-NotoSansSC.txt"
+  ],
+  "userFiles": [
+    "savedata/"
+  ],
+  "settings": []
+}

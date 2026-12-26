@@ -8,6 +8,15 @@ use anyhow::{Context, Result, bail};
 
 use crate::angou::{self, AngouStepKind};
 
+// The browser grant already rejects ambiguous names and folds ASCII case.
+#[cfg(all(target_arch="wasm32",target_os="unknown"))]
+fn find_case_insensitive_child(parent: &Path, name: &str) -> Result<Option<std::path::PathBuf>> {
+    let path = parent.join(name);
+    let present = game_fs::is_file(&path);
+    Ok(present.then_some(path))
+}
+
+#[cfg(not(all(target_arch="wasm32",target_os="unknown")))]
 fn find_case_insensitive_child(parent: &Path, name: &str) -> Result<Option<PathBuf>> {
     #[cfg(any(feature="nfs",feature="smb"))]
     if game_network::fs::is_remote(parent) {
@@ -113,6 +122,8 @@ fn read_key_toml_text(path: &Path) -> Result<String> {
 
     #[cfg(not(target_os = "horizon"))]
     {
+        #[cfg(all(target_arch="wasm32",target_os="unknown"))]
+        use game_fs as fs;
         fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
     }
 }

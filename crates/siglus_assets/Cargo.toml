@@ -21,5 +21,8 @@ image.workspace = true
 lewton = { version = "0.10", default-features = true }
 na_mpeg2_decoder = { version = "0.1.0", path = "../na_mpeg2_decoder" }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+game_fs = { path = "../game_fs" }
+
 [lints]
 workspace = true

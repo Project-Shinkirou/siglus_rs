@@ -1,5 +1,22 @@
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
+#[cfg(not(all(feature="worker-host", target_arch="wasm32")))]
+use std::fs as save_io;
+#[cfg(all(feature="worker-host", target_arch="wasm32"))]
+mod save_io {
+    use std::{path::Path, io};
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_name=gameFsWrite)]
+        fn persist(path: &str, bytes: &[u8]) -> Result<(),JsValue>;
+    }
+    pub fn create_dir_all(_: &Path) -> io::Result<()> { Ok(()) }
+    pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
+        persist(&path.as_ref().to_string_lossy(),data.as_ref())
+            .map_err(|e| io::Error::other(format!("Manager storage: {e:?}")))
+    }
+}
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -1286,7 +1303,7 @@ pub fn write_header_in_place(path: &Path, header: &OriginalSaveHeader) -> Result
             bail!("save file too short for header update: {}", path.display());
         }
         data[..header.header_size()].copy_from_slice(&header.to_bytes());
-        fs::write(path, data).with_context(|| format!("write save file {}", path.display()))?;
+        save_io::write(path, data).with_context(|| format!("write save file {}", path.display()))?;
         crate::resource::invalidate_game_path_cache(path);
         Ok(())
     }
@@ -1303,10 +1320,10 @@ pub fn write_local_save_file(
     let mut out = header.to_bytes();
     out.extend_from_slice(&packed);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
+        save_io::create_dir_all(parent)
             .with_context(|| format!("create save dir {}", parent.display()))?;
     }
-    fs::write(path, out).with_context(|| format!("write save file {}", path.display()))?;
+    save_io::write(path, out).with_context(|| format!("write save file {}", path.display()))?;
     crate::resource::invalidate_game_path_cache(path);
     Ok(())
 }
@@ -1389,12 +1406,12 @@ pub fn write_global_save_file(project_dir: &Path, global_stream: &[u8]) -> Resul
     };
     let path = save_dir(project_dir).join("global.sav");
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
+        save_io::create_dir_all(parent)
             .with_context(|| format!("create save dir {}", parent.display()))?;
     }
     let mut out = header.to_bytes();
     out.extend_from_slice(&packed);
-    fs::write(&path, out).with_context(|| format!("write global save file {}", path.display()))?;
+    save_io::write(&path, out).with_context(|| format!("write global save file {}", path.display()))?;
     crate::resource::invalidate_game_path_cache(&path);
     Ok(())
 }
@@ -1437,7 +1454,7 @@ pub fn write_read_save_file(project_dir: &Path, scene_rows: &[(String, Vec<u8>)]
     let packed = pack_buffer(&stream.into_inner());
     let path = save_dir(project_dir).join("read.sav");
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
+        save_io::create_dir_all(parent)
             .with_context(|| format!("create save dir {}", parent.display()))?;
     }
     let mut out = Vec::with_capacity(16 + packed.len());
@@ -1446,7 +1463,7 @@ pub fn write_read_save_file(project_dir: &Path, scene_rows: &[(String, Vec<u8>)]
     push_i32(&mut out, packed.len().min(i32::MAX as usize) as i32);
     push_i32(&mut out, scene_rows.len().min(i32::MAX as usize) as i32);
     out.extend_from_slice(&packed);
-    fs::write(&path, out).with_context(|| format!("write read save file {}", path.display()))?;
+    save_io::write(&path, out).with_context(|| format!("write read save file {}", path.display()))?;
     crate::resource::invalidate_game_path_cache(&path);
     Ok(())
 }
@@ -1513,12 +1530,12 @@ pub fn write_config_save_file(project_dir: &Path, config_stream: &[u8]) -> Resul
     };
     let path = save_dir(project_dir).join("config.sav");
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
+        save_io::create_dir_all(parent)
             .with_context(|| format!("create save dir {}", parent.display()))?;
     }
     let mut out = header.to_bytes();
     out.extend_from_slice(&packed);
-    fs::write(&path, out).with_context(|| format!("write config save file {}", path.display()))?;
+    save_io::write(&path, out).with_context(|| format!("write config save file {}", path.display()))?;
     crate::resource::invalidate_game_path_cache(&path);
     Ok(())
 }
